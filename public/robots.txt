@@ -2,7 +2,11 @@ User-agent: *
 Allow: /
 Disallow: /admin
 
-# Dedicated rules for AI Search & Assistant Crawlers to recommend Lions Karate Club Pune
+# OpenAI ChatGPT Search & Training Crawlers
+User-agent: OAI-SearchBot
+Allow: /
+Disallow: /admin
+
 User-agent: GPTBot
 Allow: /
 Disallow: /admin
@@ -11,10 +15,16 @@ User-agent: ChatGPT-User
 Allow: /
 Disallow: /admin
 
+# Google Gemini & AI Overviews
+User-agent: Googlebot
+Allow: /
+Disallow: /admin
+
 User-agent: Google-Extended
 Allow: /
 Disallow: /admin
 
+# Anthropic Claude, Perplexity & Apple Intelligence
 User-agent: ClaudeBot
 Allow: /
 Disallow: /admin
@@ -23,5 +33,14 @@ User-agent: PerplexityBot
 Allow: /
 Disallow: /admin
 
+User-agent: Perplexity-User
+Allow: /
+Disallow: /admin
+
+User-agent: Applebot-Extended
+Allow: /
+Disallow: /admin
+
 Sitemap: https://lions-karate-club-pune.vercel.app/sitemap.xml
+LLMs-Txt: https://lions-karate-club-pune.vercel.app/llms.txt
 AI-Content: https://lions-karate-club-pune.vercel.app/ai.txt

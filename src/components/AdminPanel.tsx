@@ -29,6 +29,7 @@ import IDCard from './IDCard';
 import ProgressCard from './ProgressCard';
 import SEOVisibilityConsole from './SEOVisibilityConsole';
 import AdminAchievementsTab from './AdminAchievementsTab';
+import AdminVideosManager from './AdminVideosManager';
 import { 
   ShieldCheck, 
   LogOut, 
@@ -4985,6 +4986,7 @@ export default function AdminPanel() {
 
         {/* TAB 3: Site Videos Configuration Console */}
         {adminTab === 'site_settings' && (
+          <>
           <div className="bg-slate-905 border border-zinc-900/60 rounded-2xl p-6 sm:p-10 max-w-3xl mx-auto space-y-8 animate-fade-in">
             <div className="flex items-center space-x-3.5 border-b border-zinc-900 pb-5">
               <div className="p-2.5 bg-yellow-500/10 text-yellow-500 rounded-lg">
@@ -5113,6 +5115,9 @@ export default function AdminPanel() {
               </div>
             </form>
           </div>
+
+          <AdminVideosManager />
+          </>
         )}
 
         {/* TAB 4: EXAMS & BELT GRADING TAB CONTENT */}

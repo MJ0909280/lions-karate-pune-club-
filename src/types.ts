@@ -434,3 +434,84 @@ export const DEFAULT_ACHIEVEMENTS: Achievement[] = [
   }
 ];
 
+export type DojoVideoCategory = 'Training' | 'Kata' | 'Tournament' | 'Self-Defense';
+export type DojoVideoSourceType = 'cloudinary' | 'youtube';
+
+export interface DojoVideo {
+  id: string;
+  title: string;
+  videoUrl: string;
+  sourceType: DojoVideoSourceType;
+  thumbnailUrl?: string;
+  category: DojoVideoCategory;
+  description?: string;
+  isPublished: boolean;
+  isFeatured: boolean;
+  displayOrder?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export const DOJO_VIDEOS_UPDATED_EVENT = 'lkcp:videos-updated';
+
+export function notifyDojoVideosUpdated() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(DOJO_VIDEOS_UPDATED_EVENT));
+  }
+}
+
+export const DEFAULT_DOJO_VIDEOS: DojoVideo[] = [
+  {
+    id: 'dojo-live-practice-session',
+    title: 'Evening Dojo Live Practice & Drills',
+    videoUrl:
+      'https://res.cloudinary.com/dlzdagymx/video/upload/q_auto/f_auto/v1781891366/WhatsApp_Video_2026-06-19_at_9.51.10_PM_pog0dc.mp4',
+    sourceType: 'cloudinary',
+    thumbnailUrl:
+      'https://res.cloudinary.com/dlzdagymx/video/upload/so_1,q_auto,f_auto,w_800/v1781891366/WhatsApp_Video_2026-06-19_at_9.51.10_PM_pog0dc.jpg',
+    category: 'Training',
+    description:
+      'Disciplined Shotokan stances, punch combinations, and partner conditioning at our Narhe headquarters.',
+    isPublished: true,
+    isFeatured: true,
+    displayOrder: 1,
+    createdAt: 1764305000000,
+    updatedAt: 1764305000000
+  },
+  {
+    id: 'individual-kata-speed-form',
+    title: 'Individual Kata Form & Speed Drill',
+    videoUrl:
+      'https://res.cloudinary.com/dlzdagymx/video/upload/q_auto/f_auto/v1784001539/WhatsApp_Video_2026-07-14_at_9.23.13_AM_sve0ia.mp4',
+    sourceType: 'cloudinary',
+    thumbnailUrl:
+      'https://res.cloudinary.com/dlzdagymx/video/upload/so_1,q_auto,f_auto,w_800/v1784001539/WhatsApp_Video_2026-07-14_at_9.23.13_AM_sve0ia.jpg',
+    category: 'Kata',
+    description:
+      'Precision balance, timing, and kime power demonstrated in solo Shotokan Kata grading practice.',
+    isPublished: true,
+    isFeatured: false,
+    displayOrder: 2,
+    createdAt: 1764305000001,
+    updatedAt: 1764305000001
+  },
+  {
+    id: 'synchronized-team-kata',
+    title: 'Synchronized Team Kata Showcase',
+    videoUrl:
+      'https://res.cloudinary.com/dlzdagymx/video/upload/q_auto/f_auto/v1783699434/Kata_hcvwxf.mp4',
+    sourceType: 'cloudinary',
+    thumbnailUrl:
+      'https://res.cloudinary.com/dlzdagymx/video/upload/so_1,q_auto,f_auto,w_800/v1783699434/Kata_hcvwxf.jpg',
+    category: 'Kata',
+    description:
+      'Group rhythm and synchronized belt-test form practiced for District and ZP School competitions.',
+    isPublished: true,
+    isFeatured: false,
+    displayOrder: 3,
+    createdAt: 1764305000002,
+    updatedAt: 1764305000002
+  }
+];
+
+

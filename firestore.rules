@@ -267,6 +267,30 @@ service cloud.firestore {
              isOptionalNum(data, 'updatedAt');
     }
 
+    // Validation blueprint: Dojo Videos Gallery
+    function isValidDojoVideo(data) {
+      return data.keys().hasAll([
+               'title', 'videoUrl', 'sourceType', 'category',
+               'isPublished', 'isFeatured', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'title', 'videoUrl', 'sourceType', 'thumbnailUrl',
+               'category', 'description', 'isPublished', 'isFeatured',
+               'displayOrder', 'createdAt', 'updatedAt'
+             ]) &&
+             isStrLen(data.title, 1, 140) &&
+             isStrLen(data.videoUrl, 2, 600) &&
+             data.sourceType in ['cloudinary', 'youtube'] &&
+             isOptionalStr(data, 'thumbnailUrl', 600) &&
+             data.category in ['Training', 'Kata', 'Tournament', 'Self-Defense'] &&
+             isOptionalStr(data, 'description', 360) &&
+             data.isPublished is bool &&
+             data.isFeatured is bool &&
+             isOptionalNum(data, 'displayOrder') &&
+             data.createdAt is int &&
+             isOptionalNum(data, 'updatedAt');
+    }
+
     // Admissions collection
     match /admissions/{admissionId} {
       allow create: if isValidId(admissionId) && (isAdmin() || isValidAdmissionCreate(incoming()));
@@ -430,6 +454,15 @@ service cloud.firestore {
       allow create: if isValidId(achievementId) && isAdmin() && isValidAchievement(incoming());
       allow update: if isValidId(achievementId) && isAdmin() && isValidAchievement(incoming());
       allow delete: if isValidId(achievementId) && isAdmin();
+    }
+
+    // Dojo Videos Showcase collection
+    match /dojo_videos/{videoId} {
+      allow get: if isValidId(videoId) && (isAdmin() || resource.data.isPublished == true);
+      allow list: if isAdmin() || resource.data.isPublished == true;
+      allow create: if isValidId(videoId) && isAdmin() && isValidDojoVideo(incoming());
+      allow update: if isValidId(videoId) && isAdmin() && isValidDojoVideo(incoming());
+      allow delete: if isValidId(videoId) && isAdmin();
     }
   }
 }

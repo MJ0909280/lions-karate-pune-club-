@@ -123,6 +123,48 @@ export default function SEOConfig({ title, description, pagePath = '' }: SEOConf
     };
 
     scriptElement.textContent = JSON.stringify(structuredData);
+
+    const faqSchemaId = 'json-ld-karate-faq';
+    let faqElement = document.getElementById(faqSchemaId) as HTMLScriptElement | null;
+    if (!faqElement) {
+      faqElement = document.createElement('script');
+      faqElement.id = faqSchemaId;
+      faqElement.type = 'application/ld+json';
+      document.head.appendChild(faqElement);
+    }
+
+    const faqStructuredData = {
+      '@context': 'https://schema.org',
+      '@type': 'FAQPage',
+      mainEntity: [
+        {
+          '@type': 'Question',
+          name: 'Which is the best karate class near Narhe, Dhayari, Ambegaon Pathar, or Katraj Bypass in Pune?',
+          acceptedAnswer: {
+            '@type': 'Answer',
+            text: 'Lions Karate Club Pune operates 3 dedicated branches at Manaji Nagar (HQ, Vasundhara Pre-Primary School), Bhumkar Bridge, and Jambulwadi Lake View, serving Narhe, Dhayari, Ambegaon Pathar, and Katraj Bypass.'
+          }
+        },
+        {
+          '@type': 'Question',
+          name: 'At what age can kids start Shotokan Karate at Lions Karate Club Pune?',
+          acceptedAnswer: {
+            '@type': 'Answer',
+            text: 'Children can join starting at age 4 in our Little Tigers batch, progressing to Young Warriors (ages 8-14) and Elite Dojo (teens and adults 15+).'
+          }
+        },
+        {
+          '@type': 'Question',
+          name: 'Do you offer a free trial class or Online 1-on-1 Karate training?',
+          acceptedAnswer: {
+            '@type': 'Answer',
+            text: 'Yes. Call or WhatsApp Sensei Maruti Jadhav at +91 90496 88172 to book a free in-person trial session or flexible Online 1-on-1 training.'
+          }
+        }
+      ]
+    };
+
+    faqElement.textContent = JSON.stringify(faqStructuredData);
   }, [title, description, pagePath]);
 
   return null;

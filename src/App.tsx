@@ -6,6 +6,7 @@ import { Admission } from './types';
 import Navbar from './components/Navbar';
 import Hero from './components/Hero';
 import DojoExplorer from './components/DojoExplorer';
+import DojoVideos from './components/DojoVideos';
 import HallOfChampions from './components/HallOfChampions';
 import DojoMapEmbed from './components/DojoMapEmbed';
 import AdmissionForm from './components/AdmissionForm';
@@ -248,6 +249,7 @@ export default function App() {
         <main className="flex-grow">
           <Hero onNavigate={(v) => navigateTo(v as ViewType)} />
           <DojoExplorer onSelectBatch={(bName) => navigateTo('admission', { batchName: bName })} />
+          <DojoVideos />
           <HallOfChampions />
           <DojoMapEmbed />
           <WhatsAppFAB />

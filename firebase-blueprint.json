@@ -235,6 +235,26 @@
         "updatedAt": { "type": "number", "description": "Timestamp last updated (ms)" }
       },
       "required": ["studentName", "rankMedal", "tournamentName", "discipline", "year", "isPublished", "isFeatured", "createdAt"]
+    },
+    "dojoVideo": {
+      "title": "DojoVideo",
+      "description": "Represents a Cloudinary MP4 or YouTube training/tournament highlight shown in the Dojo Videos showcase.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "description": "Unique document ID" },
+        "title": { "type": "string", "maxLength": 140, "description": "Video display title" },
+        "videoUrl": { "type": "string", "maxLength": 600, "description": "Cloudinary MP4 URL or YouTube watch/shorts URL" },
+        "sourceType": { "type": "string", "enum": ["cloudinary", "youtube"], "description": "Video source platform" },
+        "thumbnailUrl": { "type": "string", "maxLength": 600, "description": "Optional poster image URL" },
+        "category": { "type": "string", "enum": ["Training", "Kata", "Tournament", "Self-Defense"], "description": "Video category filter" },
+        "description": { "type": "string", "maxLength": 360, "description": "Short caption for visitors" },
+        "isPublished": { "type": "boolean", "description": "Visible on public website" },
+        "isFeatured": { "type": "boolean", "description": "Featured spotlight video" },
+        "displayOrder": { "type": "number", "description": "Sort weight" },
+        "createdAt": { "type": "number", "description": "Timestamp created (ms)" },
+        "updatedAt": { "type": "number", "description": "Timestamp updated (ms)" }
+      },
+      "required": ["title", "videoUrl", "sourceType", "category", "isPublished", "isFeatured", "createdAt"]
     }
   },
   "firestore": {
@@ -289,6 +309,10 @@
     "/achievements/{achievementId}": {
       "schema": "achievement",
       "description": "Store student tournament achievements for Hall of Champions."
+    },
+    "/dojo_videos/{videoId}": {
+      "schema": "dojoVideo",
+      "description": "Store Cloudinary MP4 and YouTube videos for the public Dojo Videos showcase."
     }
   }
 }
