@@ -243,6 +243,30 @@ service cloud.firestore {
              (!('notifiedEngines' in data) || (data.notifiedEngines is list && data.notifiedEngines.size() <= 10));
     }
 
+    // Validation blueprint: Hall of Champions Achievements
+    function isValidAchievement(data) {
+      return data.keys().hasAll([
+               'studentName', 'rankMedal', 'tournamentName',
+               'discipline', 'year', 'isPublished', 'isFeatured', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'studentName', 'photoUrl', 'rankMedal', 'tournamentName',
+               'discipline', 'year', 'isPublished', 'isFeatured',
+               'displayOrder', 'createdAt', 'updatedAt'
+             ]) &&
+             isStrLen(data.studentName, 1, 120) &&
+             isOptionalStr(data, 'photoUrl', 800000) &&
+             isStrLen(data.rankMedal, 1, 80) &&
+             isStrLen(data.tournamentName, 1, 160) &&
+             data.discipline in ['Karate', 'Kickboxing', 'Self-Defense'] &&
+             isStrLen(data.year, 2, 24) &&
+             data.isPublished is bool &&
+             data.isFeatured is bool &&
+             isOptionalNum(data, 'displayOrder') &&
+             data.createdAt is int &&
+             isOptionalNum(data, 'updatedAt');
+    }
+
     // Admissions collection
     match /admissions/{admissionId} {
       allow create: if isValidId(admissionId) && (isAdmin() || isValidAdmissionCreate(incoming()));
@@ -397,6 +421,15 @@ service cloud.firestore {
     match /parent_queries/{queryId} {
       allow create: if isValidId(queryId) && (isAdmin() || isValidParentQuery(incoming()));
       allow get, list, update, delete: if isAdmin();
+    }
+
+    // Hall of Champions (Student Achievements) collection
+    match /achievements/{achievementId} {
+      allow get: if isValidId(achievementId) && (isAdmin() || resource.data.isPublished == true);
+      allow list: if isAdmin() || resource.data.isPublished == true;
+      allow create: if isValidId(achievementId) && isAdmin() && isValidAchievement(incoming());
+      allow update: if isValidId(achievementId) && isAdmin() && isValidAchievement(incoming());
+      allow delete: if isValidId(achievementId) && isAdmin();
     }
   }
 }

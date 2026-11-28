@@ -215,6 +215,26 @@
         "updatedAt": { "type": "number", "description": "Timestamp updated" }
       },
       "required": ["parentName", "phone", "queryType", "message", "status", "createdAt"]
+    },
+    "achievement": {
+      "title": "Achievement",
+      "description": "Represents a student tournament achievement shown in the Hall of Champions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "description": "Unique document ID" },
+        "studentName": { "type": "string", "maxLength": 120, "description": "Full name of the winning student" },
+        "photoUrl": { "type": "string", "maxLength": 800000, "description": "Compressed base64 image or URL of student photo" },
+        "rankMedal": { "type": "string", "maxLength": 80, "description": "Rank or medal earned (e.g., 1st Rank / Gold)" },
+        "tournamentName": { "type": "string", "maxLength": 160, "description": "Official competition or tournament name" },
+        "discipline": { "type": "string", "enum": ["Karate", "Kickboxing", "Self-Defense"], "description": "Martial art discipline" },
+        "year": { "type": "string", "maxLength": 24, "description": "Academic or competition year (e.g., 2026–27)" },
+        "isPublished": { "type": "boolean", "description": "Whether the achievement is visible on the public website" },
+        "isFeatured": { "type": "boolean", "description": "Whether the winner is highlighted as a Featured Champion" },
+        "displayOrder": { "type": "number", "description": "Optional manual sort weight" },
+        "createdAt": { "type": "number", "description": "Timestamp created (ms)" },
+        "updatedAt": { "type": "number", "description": "Timestamp last updated (ms)" }
+      },
+      "required": ["studentName", "rankMedal", "tournamentName", "discipline", "year", "isPublished", "isFeatured", "createdAt"]
     }
   },
   "firestore": {
@@ -265,6 +285,10 @@
     "/parent_queries/{queryId}": {
       "schema": "parentQuery",
       "description": "Store online enquiries submitted by parents."
+    },
+    "/achievements/{achievementId}": {
+      "schema": "achievement",
+      "description": "Store student tournament achievements for Hall of Champions."
     }
   }
 }

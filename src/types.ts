@@ -377,3 +377,60 @@ Please complete the payment at your earliest convenience. If already paid, kindl
 Thank you!
 *Sensei Maruti Jadhav* · 📞 +91 90496 88172`;
 }
+
+export type AchievementDiscipline = 'Karate' | 'Kickboxing' | 'Self-Defense';
+
+export interface Achievement {
+  id: string;
+  studentName: string;
+  photoUrl: string;
+  rankMedal: string;
+  tournamentName: string;
+  discipline: AchievementDiscipline;
+  year: string;
+  isPublished: boolean;
+  isFeatured: boolean;
+  displayOrder?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export const ACHIEVEMENTS_UPDATED_EVENT = 'lkcp:achievements-updated';
+
+export function notifyAchievementsUpdated() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(ACHIEVEMENTS_UPDATED_EVENT));
+  }
+}
+
+export const DEFAULT_ACHIEVEMENTS: Achievement[] = [
+  {
+    id: 'vedika-jadhav-zp-2026',
+    studentName: 'Vedika Jadhav',
+    photoUrl: '',
+    rankMedal: '1st Rank / Gold',
+    tournamentName: 'ZP School Kickboxing Game',
+    discipline: 'Kickboxing',
+    year: '2026–27',
+    isPublished: true,
+    isFeatured: true,
+    displayOrder: 1,
+    createdAt: 1764300000000,
+    updatedAt: 1764300000000
+  },
+  {
+    id: 'hindavi-bhushan-wanve-zp-2026',
+    studentName: 'Hindavi Bhushan Wanve',
+    photoUrl: '',
+    rankMedal: '3rd Rank / Bronze',
+    tournamentName: 'ZP School Karate Game',
+    discipline: 'Karate',
+    year: '2026–27',
+    isPublished: true,
+    isFeatured: true,
+    displayOrder: 2,
+    createdAt: 1764300000001,
+    updatedAt: 1764300000001
+  }
+];
+
