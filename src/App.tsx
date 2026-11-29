@@ -6,6 +6,7 @@ import { Admission } from './types';
 import Navbar from './components/Navbar';
 import Hero from './components/Hero';
 import DojoExplorer from './components/DojoExplorer';
+import Coaches from './components/Coaches';
 import DojoVideos from './components/DojoVideos';
 import HallOfChampions from './components/HallOfChampions';
 import DojoMapEmbed from './components/DojoMapEmbed';
@@ -103,6 +104,12 @@ export default function App() {
       } else if (hash.startsWith('#practice')) {
         setShowTrailer(false);
         setView('home');
+      } else if (hash.startsWith('#coaches')) {
+        setShowTrailer(false);
+        setView('home');
+        setTimeout(() => {
+          document.getElementById('coaches')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 120);
       } else {
         setView('home');
       }
@@ -249,6 +256,7 @@ export default function App() {
         <main className="flex-grow">
           <Hero onNavigate={(v) => navigateTo(v as ViewType)} />
           <DojoExplorer onSelectBatch={(bName) => navigateTo('admission', { batchName: bName })} />
+          <Coaches />
           <DojoVideos />
           <HallOfChampions />
           <DojoMapEmbed />

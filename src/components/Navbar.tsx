@@ -44,6 +44,19 @@ export default function Navbar({ currentView, studentPortalTab, onNavigate }: Na
     }
   };
 
+  const scrollToHomeAnchor = (elementId: string) => {
+    setIsOpen(false);
+    window.location.hash = elementId;
+    if (currentView !== 'home') {
+      onNavigate('home');
+      setTimeout(() => {
+        document.getElementById(elementId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 120);
+    } else {
+      document.getElementById(elementId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
   return (
     <nav
       className={`fixed top-0 left-0 right-0 z-50 transition-all duration-300 no-print ${
@@ -107,6 +120,13 @@ export default function Navbar({ currentView, studentPortalTab, onNavigate }: Na
             className="text-zinc-300 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             Batches
+          </button>
+          <button
+            type="button"
+            onClick={() => scrollToHomeAnchor('coaches')}
+            className="text-zinc-300 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Coaches
           </button>
           <button
             type="button"
@@ -214,6 +234,13 @@ export default function Navbar({ currentView, studentPortalTab, onNavigate }: Na
               className="p-3 rounded-lg bg-slate-900 border border-zinc-800 text-left text-xs font-heading font-bold uppercase text-zinc-200 cursor-pointer"
             >
               Batches
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollToHomeAnchor('coaches')}
+              className="p-3 rounded-lg bg-slate-900 border border-zinc-800 text-left text-xs font-heading font-bold uppercase text-zinc-200 cursor-pointer"
+            >
+              Coaches
             </button>
             <button
               type="button"

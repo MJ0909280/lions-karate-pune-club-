@@ -1,10 +1,9 @@
 import { useState, useEffect } from 'react';
-import { Calendar, Shield, Play, Users, Star, Image as ImageIcon, Phone, Flame } from 'lucide-react';
+import { Calendar, Shield, Play, Star, Image as ImageIcon, Phone, Flame } from 'lucide-react';
 import Batches from './Batches';
 import About from './About';
 import KataShowcase from './KataShowcase';
 import MindfulPractice from './MindfulPractice';
-import Coaches from './Coaches';
 import Testimonials from './Testimonials';
 import Gallery from './Gallery';
 import Contact from './Contact';
@@ -18,7 +17,6 @@ type ExplorerTab =
   | 'about'
   | 'kata'
   | 'practice'
-  | 'coaches'
   | 'testimonials'
   | 'gallery'
   | 'contact';
@@ -34,7 +32,6 @@ export default function DojoExplorer({ onSelectBatch }: DojoExplorerProps) {
         '#about': 'about',
         '#kata': 'kata',
         '#practice': 'practice',
-        '#coaches': 'coaches',
         '#testimonials': 'testimonials',
         '#gallery': 'gallery',
         '#contact': 'contact'
@@ -58,7 +55,6 @@ export default function DojoExplorer({ onSelectBatch }: DojoExplorerProps) {
     { id: 'about', label: 'About Dojo', icon: Shield },
     { id: 'kata', label: 'Kata Forms', icon: Play },
     { id: 'practice', label: '5-Min Practice', icon: Flame },
-    { id: 'coaches', label: 'Senseis', icon: Users },
     { id: 'testimonials', label: 'Reviews', icon: Star },
     { id: 'gallery', label: 'Gallery & News', icon: ImageIcon },
     { id: 'contact', label: 'Contact & FAQ', icon: Phone }
@@ -99,7 +95,6 @@ export default function DojoExplorer({ onSelectBatch }: DojoExplorerProps) {
           {activeTab === 'about' && <About />}
           {activeTab === 'kata' && <KataShowcase onOpenPractice={() => setActiveTab('practice')} />}
           {activeTab === 'practice' && <MindfulPractice />}
-          {activeTab === 'coaches' && <Coaches />}
           {activeTab === 'testimonials' && <Testimonials />}
           {activeTab === 'gallery' && <Gallery />}
           {activeTab === 'contact' && <Contact />}
