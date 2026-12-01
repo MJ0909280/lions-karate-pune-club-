@@ -29,6 +29,9 @@ export interface Admission {
   lastCelebratedYear?: number; // The calendar year in which the student's birthday was marked celebrated
   paidMonths?: string[];   // Array of YYYY-MM formatted strings representing months paid
   lastPaymentDate?: number;
+  termsAccepted?: boolean;
+  dataPrivacyAccepted?: boolean;
+  consentTimestamp?: number;
 }
 
 export interface BranchInfoStatic {

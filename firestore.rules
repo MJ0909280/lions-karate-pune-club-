@@ -51,6 +51,7 @@ service cloud.firestore {
                'phone', 'whatsApp', 'email', 'sendEmailNotification', 'address',
                'batch', 'beltLevel', 'photoUrl', 'status', 'createdAt', 'updatedAt',
                'branch', 'coachName', 'feesStatus', 'schoolName', 'termsAccepted',
+               'dataPrivacyAccepted', 'consentTimestamp',
                'approvedAt', 'isDirectExamRegistration', 'paidMonths', 'lastPaymentDate', 'joiningDate'
              ]) &&
              isStrLen(data.fullName, 1, 120) &&
@@ -74,6 +75,8 @@ service cloud.firestore {
              isOptionalStr(data, 'feesStatus', 32) &&
              isOptionalStr(data, 'schoolName', 160) &&
              isOptionalBool(data, 'termsAccepted') &&
+             isOptionalBool(data, 'dataPrivacyAccepted') &&
+             isOptionalNum(data, 'consentTimestamp') &&
              isOptionalNum(data, 'approvedAt') &&
              isOptionalBool(data, 'isDirectExamRegistration') &&
              isOptionalNum(data, 'lastPaymentDate') &&

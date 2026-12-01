@@ -28,6 +28,7 @@ export default function AdmissionForm({ preselectedBatch = "", onSuccess }: Admi
   const [beltLevel, setBeltLevel] = useState(BELT_LEVELS[0].name);
   const [photoUrl, setPhotoUrl] = useState('');
   const [termsAccepted, setTermsAccepted] = useState(false);
+  const [dataPrivacyAccepted, setDataPrivacyAccepted] = useState(false);
   const [sendEmailNotification, setSendEmailNotification] = useState(true);
 
   const [selectedBranchId, setSelectedBranchId] = useState(DOJO_BRANCHES[0].id);
@@ -228,7 +229,10 @@ export default function AdmissionForm({ preselectedBatch = "", onSuccess }: Admi
     if (!email.trim()) return setErrorMess('Email is required.');
     if (!address.trim()) return setErrorMess('Residential address is required.');
     const finalPhotoUrl = photoUrl || DEFAULT_STUDENT_AVATAR;
-    if (!termsAccepted) return setErrorMess('You must accept the Dojo Terms & Conditions.');
+    if (!termsAccepted) return setErrorMess('You must accept the Parent / Student Declaration and safety guidelines.');
+    if (!dataPrivacyAccepted) {
+      return setErrorMess('You must consent to the collection of Photo, Phone Number, Date of Birth, and Address for enrollment and legal safety.');
+    }
 
     setLoading(true);
 
@@ -268,7 +272,10 @@ export default function AdmissionForm({ preselectedBatch = "", onSuccess }: Admi
         branch: selectedBranch.name,
         coachName: selectedBranch.coach,
         feesStatus,
-        schoolName: schoolName.trim()
+        schoolName: schoolName.trim(),
+        termsAccepted: true,
+        dataPrivacyAccepted: true,
+        consentTimestamp: currentTimestamp
       };
 
       const docRef = await addDoc(collection(db, 'admissions'), admissionPayload);
@@ -626,14 +633,16 @@ export default function AdmissionForm({ preselectedBatch = "", onSuccess }: Admi
           </div>
         </div>
 
-        {/* Step 5: Terms & Conditions */}
+        {/* Step 5: Parent / Student Declaration & Legal Data Consent */}
         <div className="space-y-4">
           <span className="font-heading font-extrabold text-stone-300 uppercase text-xs tracking-wider block border-l-2 border-amber-500 pl-2">
             5. Parent / Student Declaration
           </span>
           <div className="bg-[#141211]/80 border border-stone-850 rounded-xl p-5 space-y-4">
-            <div className="text-stone-400 text-xs leading-relaxed max-h-48 overflow-y-auto pr-2 space-y-3 font-sans">
-              <p className="font-semibold text-amber-500 uppercase tracking-widest text-[10px]">LIONS KARATE CLUB PUNE — Declaration</p>
+            <div className="text-stone-300 text-xs leading-relaxed pr-1 space-y-3 font-sans">
+              <p className="font-semibold text-amber-500 uppercase tracking-widest text-[11px]">
+                LIONS KARATE CLUB PUNE — Declaration
+              </p>
               <p>
                 I hereby declare that the information provided in this form is true and accurate to the best of my knowledge.
               </p>
@@ -646,19 +655,68 @@ export default function AdmissionForm({ preselectedBatch = "", onSuccess }: Admi
               <p>
                 I agree to abide by all rules, regulations, safety guidelines, and fee policies of LIONS KARATE CLUB PUNE.
               </p>
+
+              <div className="mt-3 bg-stone-950/80 border border-stone-800/90 rounded-lg p-3.5 space-y-2">
+                <p className="text-[10px] font-heading font-bold uppercase tracking-wider text-amber-400">
+                  Personal Data Collection &amp; Legal Safety Notice
+                </p>
+                <p className="text-[11px] text-stone-400 leading-relaxed">
+                  For official club records, student safety, and legal verification, LIONS KARATE CLUB PUNE collects and securely maintains the following parent/student information:
+                </p>
+                <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-stone-300 pt-0.5">
+                  <li className="flex items-start gap-1.5">
+                    <span className="text-amber-500 font-bold">•</span>
+                    <span><strong className="text-stone-100">Passport Photo:</strong> Student Roll ID card &amp; dojo identity verification</span>
+                  </li>
+                  <li className="flex items-start gap-1.5">
+                    <span className="text-amber-500 font-bold">•</span>
+                    <span><strong className="text-stone-100">Phone / WhatsApp Number:</strong> Emergency contact, attendance &amp; club alerts</span>
+                  </li>
+                  <li className="flex items-start gap-1.5">
+                    <span className="text-amber-500 font-bold">•</span>
+                    <span><strong className="text-stone-100">Date of Birth (DOB):</strong> Age-group batch, belt exam &amp; tournament eligibility</span>
+                  </li>
+                  <li className="flex items-start gap-1.5">
+                    <span className="text-amber-500 font-bold">•</span>
+                    <span><strong className="text-stone-100">Residential Address:</strong> Official membership register &amp; guardian safety record</span>
+                  </li>
+                </ul>
+              </div>
             </div>
 
-            <div className="pt-3.5 border-t border-stone-900 flex items-start space-x-3">
-              <input
-                type="checkbox"
-                id="accept-dojo-terms"
-                required
-                checked={termsAccepted}
-                onChange={(e) => setTermsAccepted(e.target.checked)}
-                className="mt-0.5 text-amber-500 accent-amber-500 cursor-pointer h-4 w-4 bg-stone-950 border-stone-800 rounded"
-              />
-              <label htmlFor="accept-dojo-terms" className="text-stone-300 text-xs leading-relaxed select-none cursor-pointer font-medium hover:text-white transition-colors">
-                I have read, understood, and agree to the declaration and safety guidelines.
+            <div className="pt-3.5 border-t border-stone-900 space-y-3">
+              <label
+                htmlFor="accept-dojo-terms"
+                className="flex items-start space-x-3 min-h-[44px] py-1 cursor-pointer group"
+              >
+                <input
+                  type="checkbox"
+                  id="accept-dojo-terms"
+                  required
+                  checked={termsAccepted}
+                  onChange={(e) => setTermsAccepted(e.target.checked)}
+                  className="mt-0.5 text-amber-500 accent-amber-500 cursor-pointer h-4 w-4 shrink-0 bg-stone-950 border-stone-800 rounded"
+                />
+                <span className="text-stone-300 text-xs leading-relaxed select-none font-medium group-hover:text-white transition-colors">
+                  I have read, understood, and agree to the LIONS KARATE CLUB PUNE Declaration, medical fitness confirmation, safety guidelines, and fee policies. *
+                </span>
+              </label>
+
+              <label
+                htmlFor="accept-data-privacy"
+                className="flex items-start space-x-3 min-h-[44px] py-2 px-3 rounded-lg bg-stone-950/60 border border-stone-800/80 cursor-pointer group hover:border-amber-500/40 transition-colors"
+              >
+                <input
+                  type="checkbox"
+                  id="accept-data-privacy"
+                  required
+                  checked={dataPrivacyAccepted}
+                  onChange={(e) => setDataPrivacyAccepted(e.target.checked)}
+                  className="mt-0.5 text-amber-500 accent-amber-500 cursor-pointer h-4 w-4 shrink-0 bg-stone-950 border-stone-800 rounded"
+                />
+                <span className="text-stone-300 text-xs leading-relaxed select-none font-medium group-hover:text-white transition-colors">
+                  I consent to LIONS KARATE CLUB PUNE collecting and securely storing the student/parent&apos;s <strong className="text-amber-400">Photo</strong>, <strong className="text-amber-400">Phone/WhatsApp Number</strong>, <strong className="text-amber-400">Date of Birth</strong>, and <strong className="text-amber-400">Residential Address</strong> strictly for official Roll ID cards, dojo safety, emergency contact, belt grading, and legal compliance records. *
+                </span>
               </label>
             </div>
           </div>
