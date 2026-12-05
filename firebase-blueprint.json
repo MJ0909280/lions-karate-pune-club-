@@ -85,6 +85,8 @@
         "beltLevel": { "type": "string", "maxLength": 80, "description": "Target belt level of the exam" },
         "venueDetails": { "type": "string", "maxLength": 300, "description": "Venue details where exam will be held" },
         "prerequisites": { "type": "string", "maxLength": 500, "description": "Prerequisites or requirements for registration" },
+        "sessionStatus": { "type": "string", "enum": ["registration_open", "exam_day_live", "results_published", "closed"], "description": "4-stage lifecycle status of this belt exam session" },
+        "isActiveSession": { "type": "boolean", "description": "Whether this exam session is the primary active sheet" },
         "createdAt": { "type": "number", "description": "Timestamp created" },
         "updatedAt": { "type": "number", "description": "Timestamp updated" }
       },

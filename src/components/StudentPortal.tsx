@@ -1689,6 +1689,11 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
   const [schedulesLoading, setSchedulesLoading] = useState(false);
   const [selectedScheduleId, setSelectedScheduleId] = useState('');
 
+  // Open exam schedules available for new registrations (excludes closed exam sheets)
+  const openExamSchedules = useMemo(() => {
+    return examSchedules.filter(s => s.sessionStatus !== 'closed' && s.sessionStatus !== 'results_published');
+  }, [examSchedules]);
+
   // Compute available exam dates across schedules and past student records
   const availableExamDates = useMemo(() => {
     const datesSet = new Set<string>();
@@ -1721,11 +1726,12 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
   const displayedExams = useMemo(() => {
     if (selectedExamDateFilter === 'all') return registeredExams;
     return registeredExams.filter(exam => {
-      const examDateStr = (exam.examDate || formatDate(exam.createdAt) || '').toLowerCase().trim();
+      const matchedSched = exam.examScheduleId ? examSchedules.find(s => s.id === exam.examScheduleId) : null;
+      const examDateStr = (exam.examDate || matchedSched?.examDate || formatDate(exam.createdAt) || '').toLowerCase().trim();
       const targetFilter = selectedExamDateFilter.toLowerCase().trim();
       return examDateStr.includes(targetFilter) || targetFilter.includes(examDateStr);
     });
-  }, [registeredExams, selectedExamDateFilter]);
+  }, [registeredExams, selectedExamDateFilter, examSchedules]);
 
   // New Exam Form states
   const [manualCurrentBelt, setManualCurrentBelt] = useState('');
@@ -1795,7 +1801,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
     return () => unsubscribe();
   }, [activeStudent, hasShownAlert]);
 
-  // Sync scheduled exams dynamically from db
+  // Sync scheduled exams dynamically from db & auto-bind active exam session
   useEffect(() => {
     setSchedulesLoading(true);
     const schedulesRef = collection(db, 'exam_schedules');
@@ -1810,6 +1816,36 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
       records.sort((a, b) => b.createdAt - a.createdAt);
       setExamSchedules(records);
       setSchedulesLoading(false);
+
+      // Parse optional sessionId from URL / hash query string
+      const hash = window.location.hash || '';
+      const hashQuery = hash.includes('?') ? new URLSearchParams(hash.substring(hash.indexOf('?'))) : new URLSearchParams();
+      const urlQuery = new URLSearchParams(window.location.search);
+      const urlSessionId = hashQuery.get('sessionId') || urlQuery.get('sessionId') || '';
+
+      if (urlSessionId) {
+        const matchedUrlSched = records.find(r => r.id === urlSessionId);
+        if (matchedUrlSched) {
+          if (matchedUrlSched.sessionStatus !== 'closed' && matchedUrlSched.sessionStatus !== 'results_published') {
+            setSelectedScheduleId(matchedUrlSched.id);
+          }
+          if (matchedUrlSched.examDate) {
+            setSelectedExamDateFilter(matchedUrlSched.examDate.trim());
+          }
+        }
+      }
+
+      // Auto-select the active open exam schedule for new registrations so parents automatically land in the right sheet
+      setSelectedScheduleId((prev) => {
+        if (prev && records.some(r => r.id === prev && r.sessionStatus !== 'closed')) {
+          return prev;
+        }
+        const activeOpen =
+          records.find(r => r.isActiveSession && r.sessionStatus !== 'closed' && r.sessionStatus !== 'results_published') ||
+          records.find(r => r.sessionStatus === 'registration_open' || r.sessionStatus === 'exam_day_live') ||
+          records.find(r => r.sessionStatus !== 'closed' && r.sessionStatus !== 'results_published');
+        return activeOpen ? activeOpen.id : '';
+      });
     }, (error) => {
       console.error("Failed to load upcoming exam schedules:", error);
       setSchedulesLoading(false);
@@ -2353,50 +2389,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
     };
   }, [activeStudent]);
 
-  // Enforce strict 1-Time Result View Lock when a published graded result is viewed on Check Results tab
-  useEffect(() => {
-    if (activeTab !== 'progress' || examsLoading || displayedExams.length === 0) return;
-
-    const toLock: ExamRecord[] = [];
-    displayedExams.forEach((exam) => {
-      const isGraded = exam.status === 'passed' || exam.status === 'failed' || checkExamPassed(exam);
-      const isPublished = isGraded && exam.isPublished !== false;
-      if (!isPublished || !exam.id) return;
-
-      // Only unlock & consume 1 view if it was not already locked in Firestore
-      if (exam.resultViewLocked !== true && !lockTriggeredRef.current.has(exam.id)) {
-        lockTriggeredRef.current.add(exam.id);
-        toLock.push(exam);
-      }
-    });
-
-    if (toLock.length === 0) return;
-
-    const newUnlockedIds = toLock.map(e => e.id);
-    setSessionUnlockedExamIds(prev => Array.from(new Set([...prev, ...newUnlockedIds])));
-
-    toLock.forEach(async (exam) => {
-      const now = Date.now();
-      const nextCount = (exam.resultViewedCount || 0) + 1;
-      try {
-        await updateDoc(doc(db, 'exams', exam.id), {
-          resultViewLocked: true,
-          resultViewedAt: now,
-          resultViewedCount: nextCount,
-          updatedAt: now
-        });
-        setRegisteredExams(prev =>
-          prev.map(item =>
-            item.id === exam.id
-              ? { ...item, resultViewLocked: true, resultViewedAt: now, resultViewedCount: nextCount }
-              : item
-          )
-        );
-      } catch (err) {
-        console.warn('Could not persist 1-time result view lock:', err);
-      }
-    });
-  }, [activeTab, examsLoading, displayedExams]);
+  // Unlimited Parent Result Viewing enabled: results remain unlocked so parents can view and download certificates anytime.
 
   // Auto-detect when student's belt progress updates and trigger celebration
   useEffect(() => {
@@ -2510,7 +2503,14 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
     setFormSuccess(false);
 
     try {
-      const selectedSched = examSchedules.find(s => s.id === selectedScheduleId);
+      const activeDefaultSched =
+        openExamSchedules.find(s => s.isActiveSession) ||
+        openExamSchedules[0] ||
+        null;
+      const selectedSched =
+        examSchedules.find(s => s.id === selectedScheduleId) ||
+        activeDefaultSched;
+      const effectiveScheduleId = selectedSched ? selectedSched.id : (selectedScheduleId || '');
 
       let studentId = '';
       let studentName = '';
@@ -2614,7 +2614,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
         targetBelt: targetBelt,
         status: 'pending', // Starts as pending until validated/paid
         feesStatus: feesStatus,
-        examScheduleId: selectedScheduleId || '',
+        examScheduleId: effectiveScheduleId,
         examDate: selectedSched ? selectedSched.examDate : '',
         venueDetails: selectedSched ? selectedSched.venueDetails : '',
         schoolName: schoolName.trim(),
@@ -2923,7 +2923,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
 
                   <div>
                     <label htmlFor="student-portal-id" className="text-zinc-400 text-xs font-heading font-black uppercase tracking-wider block mb-2 text-left">
-                      {activeTab === 'exam' ? "Enter your child's Karate Roll ID to start" : "Enter your child's Karate Roll ID"}
+                      {activeTab === 'exam' ? "Enter your child's Karate Roll ID, Full Name, or Phone to start" : "Enter your child's Karate Roll ID, Full Name, or Phone"}
                     </label>
                     <div className="flex gap-2 sm:gap-3 items-stretch">
                       <div className="relative flex-grow">
@@ -2936,7 +2936,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                           required
                           value={studentIdInput}
                           onChange={(e) => setStudentIdInput(e.target.value)}
-                          placeholder="e.g. LKCP-2026-004"
+                          placeholder="e.g. LKCP-2026-004, 134, or Student Name"
                           autoCapitalize="characters"
                           autoCorrect="off"
                           autoComplete="off"
@@ -3067,10 +3067,10 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                       }}
                       className="w-full bg-slate-950 border border-zinc-850 text-zinc-300 text-xs px-3.5 py-2.5 rounded-lg focus:outline-none focus:border-red-550"
                     >
-                      <option value="">-- Choose an upcoming Exam Date / Venue (Optional) --</option>
-                      {examSchedules.map((sched) => (
+                      <option value="">-- Active Upcoming Exam Session (Auto-Selected) --</option>
+                      {openExamSchedules.map((sched) => (
                          <option key={sched.id} value={sched.id}>
-                          {sched.examDate} - Target: {sched.beltLevel} ({sched.venueDetails})
+                          {sched.examDate} - Target: {sched.beltLevel} ({sched.venueDetails}){sched.isActiveSession ? ' [ACTIVE EXAM]' : ''}
                         </option>
                       ))}
                     </select>
@@ -3448,10 +3448,10 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                         }}
                         className="w-full bg-slate-950 border border-zinc-850 text-zinc-300 text-xs px-3.5 py-2.5 rounded-lg focus:outline-none focus:border-yellow-500"
                       >
-                        <option value="">-- Choose an upcoming Exam Date / Venue (Optional) --</option>
-                        {examSchedules.map((sched) => (
+                        <option value="">-- Active Upcoming Exam Session (Auto-Selected) --</option>
+                        {openExamSchedules.map((sched) => (
                            <option key={sched.id} value={sched.id}>
-                            {sched.examDate} - Target: {sched.beltLevel} ({sched.venueDetails})
+                            {sched.examDate} - Target: {sched.beltLevel} ({sched.venueDetails}){sched.isActiveSession ? ' [ACTIVE EXAM]' : ''}
                           </option>
                         ))}
                       </select>
@@ -4039,66 +4039,41 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                     const isResultPublished = isGraded && exam.isPublished !== false;
                     const isPassed = checkExamPassed(exam);
                     const isFailed = exam.status === 'failed';
-                    const isSessionUnlocked = sessionUnlockedExamIds.includes(exam.id);
-                    const isLockedAfterOneView = isResultPublished && exam.resultViewLocked === true && !isSessionUnlocked;
+                    const isLockedAfterOneView = false;
                     const gradeVal = getEffectiveGrade(exam);
 
                     if (isLockedAfterOneView) {
-                      const viewedDateText = exam.resultViewedAt
-                        ? new Date(exam.resultViewedAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
-                        : 'earlier';
-
-                      return (
-                        <div
-                          key={exam.id}
-                          className="bg-slate-900/70 border border-red-500/30 p-6 sm:p-8 rounded-2xl relative overflow-hidden shadow-xl text-center space-y-4"
-                        >
-                          <div className="w-12 h-12 rounded-2xl bg-red-500/10 border border-red-500/30 text-red-400 flex items-center justify-center mx-auto">
-                            <Lock className="w-6 h-6" />
-                          </div>
-                          <div className="space-y-1.5">
-                            <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-red-400 block">
-                              1-Time View Limit Reached
-                            </span>
-                            <h4 className="font-heading font-black text-base sm:text-lg text-white uppercase">
-                              {exam.targetBelt?.split(' (')[0]} Belt Result Locked
-                            </h4>
-                            <p className="text-xs text-zinc-400 max-w-md mx-auto leading-relaxed">
-                              Result for <strong className="text-white">{activeStudent?.fullName || exam.studentName}</strong> (<span className="font-mono text-yellow-400">{activeStudent?.studentId || exam.studentId}</span>) was already viewed once ({viewedDateText}). Each Roll ID result can only be opened 1 time.
-                            </p>
-                          </div>
-                          <div className="pt-1">
-                            <a
-                              href={`https://wa.me/919049688172?text=${encodeURIComponent(
-                                `Hello Sensei Maruti Jadhav, I already viewed my child's ${exam.targetBelt} Belt Exam result once for Roll ID ${activeStudent?.studentId || exam.studentId} (${activeStudent?.fullName || exam.studentName}). Please unlock 1 more view from the Admin Panel.`
-                              )}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center space-x-2 bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-black text-[11px] uppercase tracking-wider px-5 py-2.5 rounded-xl transition-all shadow-md cursor-pointer"
-                            >
-                              <MessageCircle className="w-4 h-4" />
-                              <span>Request Sensei to Unlock View</span>
-                            </a>
-                          </div>
-                        </div>
-                      );
+                      return null;
                     }
+
+                    const progressSteps = [
+                      {
+                        label: '1. Registered',
+                        sub: exam.status === 'approved' || isGraded ? 'Slot Confirmed' : 'Application Received',
+                        done: true
+                      },
+                      {
+                        label: '2. Gate Check-In',
+                        sub: exam.checkedIn ? `Present (${exam.checkInTime || 'Checked-In'})` : 'Exam Day Check-In',
+                        done: Boolean(exam.checkedIn) || isResultPublished
+                      },
+                      {
+                        label: '3. Mat Grading',
+                        sub: isGraded ? '7 Disciplines Scored' : 'Examiner Evaluation',
+                        done: isGraded
+                      },
+                      {
+                        label: '4. Result Published',
+                        sub: isResultPublished ? (isPassed ? `Passed (${gradeVal})` : 'Published') : 'Official Certificate',
+                        done: isResultPublished
+                      }
+                    ];
 
                     return (
                       <div 
                         key={exam.id}
                         className="bg-slate-900/40 border border-zinc-850 p-4 sm:p-6 rounded-2xl relative overflow-hidden shadow-xl text-left space-y-4 hover:border-zinc-750 transition-colors w-full max-w-full min-w-0"
                       >
-                        {/* 1-Time View Active Notice when viewing a published result */}
-                        {isResultPublished && (
-                          <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl px-3.5 py-2 text-[11px] text-amber-300 flex items-center gap-2 font-sans">
-                            <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                            <span>
-                              <strong>1-Time Result View Active:</strong> Please save or download your result/certificate now. This Roll ID result locks automatically once you leave or search again.
-                            </span>
-                          </div>
-                        )}
-
                         {/* Card Top Header: Exam Belt Title + Date + Grade/Status Badges */}
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-zinc-800/80">
                           <div>
@@ -4143,6 +4118,32 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                               </span>
                             ) : null}
                           </div>
+                        </div>
+
+                        {/* 4-Step Visual Exam Lifecycle Tracker */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-950/70 p-2.5 rounded-xl border border-zinc-900">
+                          {progressSteps.map((step, sIdx) => (
+                            <div
+                              key={sIdx}
+                              className={`p-2 rounded-lg border text-left ${
+                                step.done
+                                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                  : 'bg-slate-900/50 border-zinc-850 text-zinc-500'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between">
+                                <span className="text-[10px] font-heading font-black uppercase tracking-wider">
+                                  {step.label}
+                                </span>
+                                <span className="text-[10px] font-mono font-bold">
+                                  {step.done ? '✓' : '•'}
+                                </span>
+                              </div>
+                              <span className="text-[9.5px] font-mono block mt-0.5 truncate opacity-90">
+                                {step.sub}
+                              </span>
+                            </div>
+                          ))}
                         </div>
 
                         {/* Exam Info Metadata Grid */}

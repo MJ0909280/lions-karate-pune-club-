@@ -341,11 +341,29 @@ service cloud.firestore {
       allow delete: if isValidId(examId) && isAdmin();
     }
 
+    // Validation blueprint: Exam Schedules
+    function isValidExamSchedule(data) {
+      return data.keys().hasAll(['examDate', 'beltLevel', 'venueDetails', 'prerequisites']) &&
+             data.keys().hasOnly([
+               'examDate', 'beltLevel', 'venueDetails', 'prerequisites',
+               'sessionStatus', 'isActiveSession', 'createdAt', 'updatedAt'
+             ]) &&
+             isStrLen(data.examDate, 1, 64) &&
+             isStrLen(data.beltLevel, 1, 80) &&
+             isStrLen(data.venueDetails, 1, 300) &&
+             isStrLen(data.prerequisites, 1, 500) &&
+             (!('sessionStatus' in data) || data.sessionStatus in ['registration_open', 'exam_day_live', 'results_published', 'closed']) &&
+             isOptionalBool(data, 'isActiveSession') &&
+             isOptionalNum(data, 'createdAt') &&
+             isOptionalNum(data, 'updatedAt');
+    }
+
     // Exam Schedules collection
     match /exam_schedules/{scheduleId} {
       allow get: if isValidId(scheduleId);
       allow list: if true;
-      allow create, update, delete: if isValidId(scheduleId) && isAdmin();
+      allow create, update: if isValidId(scheduleId) && isAdmin() && isValidExamSchedule(incoming());
+      allow delete: if isValidId(scheduleId) && isAdmin();
     }
 
     // Settings: Deprecated WhatsApp integration document (disabled)

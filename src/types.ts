@@ -131,12 +131,22 @@ export const BATCH_TIMINGS: BatchInfo[] = [
   }
 ];
 
+export type ExamSessionStatus =
+  | 'registration_open'
+  | 'exam_day_live'
+  | 'results_published'
+  | 'closed';
+
+export const PAST_EXAMS_ARCHIVE_ID = 'past-exams-archive';
+
 export interface ExamSchedule {
   id: string;
   examDate: string;
   beltLevel: string;
   venueDetails: string;
   prerequisites: string;
+  sessionStatus?: ExamSessionStatus;
+  isActiveSession?: boolean;
   createdAt: number;
   updatedAt: number;
 }

@@ -8,7 +8,9 @@ interface SEOConfigProps {
 
 export default function SEOConfig({ title, description, pagePath = '' }: SEOConfigProps) {
   useEffect(() => {
-    const fullTitle = `${title} | LIONS KARATE CLUB PUNE`;
+    const fullTitle = title.toLowerCase().includes('lions karate club pune')
+      ? title
+      : `${title} | Lions Karate Club Pune (LKCP)`;
     document.title = fullTitle;
 
     const baseUrl = 'https://lions-karate-club-pune.vercel.app';
@@ -33,13 +35,13 @@ export default function SEOConfig({ title, description, pagePath = '' }: SEOConf
     updateMetaTag('description', description);
     updateMetaTag(
       'keywords',
-      'Lions Karate Club Pune, Karate Classes Near Me, Karate Classes in Narhe, Karate Classes in Dhayari Pune, Ambegaon Pathar Karate, Katraj Bypass Karate, Martial Arts Pune, कराटे क्लासेस पुणे'
+      'Lions Karate Club Pune, LKCP, Karate & Kickboxing Classes in Narhe Pune, Karate Classes Near Me, Karate Classes in Dhayari Pune, Manaji Nagar Karate, Bhumkar Nagar Karate, Martial Arts Pune, कराटे क्लासेस पुणे'
     );
     updateMetaTag('og:title', fullTitle, true);
     updateMetaTag('og:description', description, true);
     updateMetaTag('og:url', canonicalUrl, true);
     updateMetaTag('og:type', 'website', true);
-    updateMetaTag('og:site_name', 'LIONS KARATE CLUB PUNE', true);
+    updateMetaTag('og:site_name', 'Lions Karate Club Pune (LKCP)', true);
     updateMetaTag('og:image', ogImage, true);
     updateMetaTag('twitter:card', 'summary_large_image');
     updateMetaTag('twitter:title', fullTitle);
@@ -66,59 +68,77 @@ export default function SEOConfig({ title, description, pagePath = '' }: SEOConf
 
     const structuredData = {
       '@context': 'https://schema.org',
-      '@type': ['SportsClub', 'SportsActivityLocation', 'LocalBusiness'],
-      '@id': `${baseUrl}/#club`,
-      name: 'LIONS KARATE CLUB PUNE',
-      alternateName: 'लायन्स कराटे क्लब पुणे',
-      description:
-        'Traditional Shotokan Karate, Martial Arts, Kickboxing, and Self-Defense Academy serving Narhe, Manaji Nagar, Dhayari, Ambegaon Pathar, Katraj Bypass, Bhumkar Bridge & Jambulwadi, Pune.',
-      image: [
-        'https://res.cloudinary.com/dlzdagymx/image/upload/q_auto,f_auto/v1781350907/logo_new_bgwsw9.jpg',
-        ogImage
-      ],
-      telephone: '+919049688172',
-      email: 'LIONSKARATECLUBPUNE09@gmail.com',
-      hasMap: 'https://maps.app.goo.gl/3XTDzC6wYw5RB6Uk8',
-      address: {
-        '@type': 'PostalAddress',
-        streetAddress: 'Vasundhara Pre-Primary School, Near Ganpati Mandir, Manaji Nagar, Narhe',
-        addressLocality: 'Narhe, Pune',
-        addressRegion: 'Maharashtra',
-        postalCode: '411041',
-        addressCountry: 'IN'
-      },
-      geo: {
-        '@type': 'GeoCoordinates',
-        latitude: 18.4485,
-        longitude: 73.8267
-      },
-      areaServed: [
-        { '@type': 'Place', name: 'Narhe, Pune' },
-        { '@type': 'Place', name: 'Manaji Nagar, Narhe, Pune' },
-        { '@type': 'Place', name: 'Dhayari, Pune' },
-        { '@type': 'Place', name: 'Ambegaon Pathar, Pune' },
-        { '@type': 'Place', name: 'Katraj Bypass, Pune' },
-        { '@type': 'Place', name: 'Bhumkar Bridge, Pune' },
-        { '@type': 'Place', name: 'Jambulwadi, Pune' },
-        { '@type': 'Place', name: 'Sinhagad Road, Pune' }
-      ],
-      knowsAbout: [
-        'Shotokan Karate',
-        'Kids Self-Defense',
-        'Martial Arts Classes',
-        'Kickboxing Fitness',
-        'कराटे क्लासेस पुणे'
-      ],
-      openingHoursSpecification: {
-        '@type': 'OpeningHoursSpecification',
-        dayOfWeek: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
-        opens: '16:30',
-        closes: '21:30'
-      },
-      url: baseUrl,
-      sameAs: [
-        'https://www.instagram.com/lions_karate_club_pune',
-        'https://www.youtube.com/@LionsKarateClub'
+      '@graph': [
+        {
+          '@type': 'SportsOrganization',
+          '@id': 'https://lions-karate-club-pune.vercel.app/#organization',
+          name: 'Lions Karate Club Pune',
+          alternateName: 'LKCP',
+          url: 'https://lions-karate-club-pune.vercel.app/',
+          logo: 'https://res.cloudinary.com/dlzdagymx/image/upload/q_auto,f_auto/v1781350907/logo_new_bgwsw9.jpg',
+          email: 'lionskarateclubpune@gmail.com',
+          foundingDate: '2023',
+          founder: {
+            '@type': 'Person',
+            name: 'Sensei Maruti Jadhav',
+            jobTitle: 'Co-Founder & Head Coach (2nd Dan Black Belt)'
+          }
+        },
+        {
+          '@type': 'SportsActivityLocation',
+          '@id': 'https://lions-karate-club-pune.vercel.app/#manaji-nagar',
+          name: 'Lions Karate Club Pune - Manaji Nagar',
+          url: 'https://lions-karate-club-pune.vercel.app/',
+          image: 'https://res.cloudinary.com/dlzdagymx/image/upload/q_auto,f_auto/v1781350907/logo_new_bgwsw9.jpg',
+          telephone: '+91-90496-88172',
+          address: {
+            '@type': 'PostalAddress',
+            streetAddress: 'Ground Floor, Near Manajinagar Ganpati Mandir, Manaji Nagar, Narhe',
+            addressLocality: 'Pune',
+            addressRegion: 'MH',
+            postalCode: '411041',
+            addressCountry: 'IN'
+          },
+          areaServed: ['Narhe', 'Manaji Nagar', 'Ambegaon Budruk', 'Dhayari', 'Katraj', 'Vadgaon', 'Bhumkar Bridge', 'Jambulwadi'],
+          openingHoursSpecification: [
+            {
+              '@type': 'OpeningHoursSpecification',
+              dayOfWeek: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'],
+              opens: '17:00',
+              closes: '20:00'
+            }
+          ],
+          parentOrganization: {
+            '@id': 'https://lions-karate-club-pune.vercel.app/#organization'
+          }
+        },
+        {
+          '@type': 'SportsActivityLocation',
+          '@id': 'https://lions-karate-club-pune.vercel.app/#bhumkar-nagar',
+          name: 'Lions Karate Club Pune - Bhumkar Nagar',
+          url: 'https://lions-karate-club-pune.vercel.app/',
+          image: 'https://res.cloudinary.com/dlzdagymx/image/upload/q_auto,f_auto/v1781350907/logo_new_bgwsw9.jpg',
+          telephone: '+91-93097-64305',
+          address: {
+            '@type': 'PostalAddress',
+            streetAddress: 'Vasundhara Pre Primary School Hall, Near Savtamali Mandir, Bhumkar Nagar, Mokarwadi, Narhe',
+            addressLocality: 'Pune',
+            addressRegion: 'MH',
+            postalCode: '411041',
+            addressCountry: 'IN'
+          },
+          openingHoursSpecification: [
+            {
+              '@type': 'OpeningHoursSpecification',
+              dayOfWeek: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
+              opens: '17:00',
+              closes: '20:00'
+            }
+          ],
+          parentOrganization: {
+            '@id': 'https://lions-karate-club-pune.vercel.app/#organization'
+          }
+        }
       ]
     };
 

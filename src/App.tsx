@@ -205,8 +205,8 @@ export default function App() {
       {/* Dynamic SEO Headers */}
       {view === 'home' && (
         <SEOConfig
-          title="Karate, Martial Arts & Self-Defense Academy"
-          description="LIONS KARATE CLUB PUNE offers Shotokan Karate, Martial Arts & Self-Defense near Narhe, Dhayari, Ambegaon Pathar, Katraj Bypass, Bhumkar Bridge & Jambulwadi."
+          title="Karate & Kickboxing Classes in Narhe, Pune | Lions Karate Club Pune (LKCP)"
+          description="Join Lions Karate Club Pune (Manaji Nagar & Bhumkar Nagar, Narhe) for Shotokan Karate (Ages 4+), Kids & Women's Self-Defense, and Kickboxing. 500+ students trained, WKF/KAI pathway. Book 1 Free Trial!"
           pagePath=""
         />
       )}
@@ -446,30 +446,32 @@ export default function App() {
 
           <div className="space-y-3">
             <span className="text-xs font-heading font-black uppercase tracking-wider text-amber-500 block">
-              Headquarters
+              Dojo Branches (Narhe, Pune)
             </span>
-            <p className="text-xs text-zinc-400 leading-relaxed space-y-1">
-              <span className="block">
-                <a
-                  href="https://maps.app.goo.gl/3XTDzC6wYw5RB6Uk8"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-amber-400 hover:underline"
-                >
-                  Manaji Nagar, Narhe, Pune 411041
-                </a>
-              </span>
-              <span className="block font-mono">
-                <a href="tel:+919049688172" className="hover:text-white">
+            <div className="text-xs text-zinc-300 leading-relaxed space-y-3">
+              <p>
+                <strong className="text-white block">Main Branch:</strong>
+                Lions Karate Club Pune - Manaji Nagar, Ground Floor, Near Manajinagar Ganpati Mandir, Narhe, Pune 411041 | Phone:{' '}
+                <a href="tel:+919049688172" className="text-amber-400 hover:underline font-mono">
                   +91 90496 88172
+                </a>{' '}
+                | Mon–Fri 5:00 PM – 8:00 PM
+              </p>
+              <p>
+                <strong className="text-white block">Branch 2:</strong>
+                Lions Karate Club Pune - Bhumkar Nagar, Vasundhara Pre Primary School Hall, Near Savtamali Mandir, Bhumkar Nagar, Mokarwadi, Narhe, Pune 411041 | Phone:{' '}
+                <a href="tel:+919309764305" className="text-amber-400 hover:underline font-mono">
+                  +91 93097 64305
+                </a>{' '}
+                | Mon–Sat 5:00 PM – 8:00 PM
+              </p>
+              <p className="pt-1 text-zinc-400">
+                Email:{' '}
+                <a href="mailto:lionskarateclubpune@gmail.com" className="hover:text-white break-all">
+                  lionskarateclubpune@gmail.com
                 </a>
-              </span>
-              <span className="block">
-                <a href="mailto:LIONSKARATECLUBPUNE09@gmail.com" className="hover:text-white break-all">
-                  LIONSKARATECLUBPUNE09@gmail.com
-                </a>
-              </span>
-            </p>
+              </p>
+            </div>
           </div>
         </div>
 

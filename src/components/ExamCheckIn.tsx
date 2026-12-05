@@ -290,7 +290,9 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
     }
   };
 
-  // Subscribe ONLY to registered `exams` (and read-only approved `admissions` for profile name/phone enrichment — NEVER inject un-registered students!)
+  const [examSchedulesList, setExamSchedulesList] = useState<any[]>([]);
+
+  // Subscribe ONLY to registered `exams`, `exam_schedules`, and read-only approved `admissions` for profile enrichment
   useEffect(() => {
     setLoading(true);
     const unsubExams = onSnapshot(collection(db, 'exams'), (snapshot) => {
@@ -300,6 +302,14 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
     }, (error) => {
       console.error('Failed to load exams:', error);
       setLoading(false);
+    });
+
+    const unsubSchedules = onSnapshot(collection(db, 'exam_schedules'), (snapshot) => {
+      const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+      list.sort((a: any, b: any) => (b.createdAt || 0) - (a.createdAt || 0));
+      setExamSchedulesList(list);
+    }, (error) => {
+      console.warn('Notice loading exam schedules:', error);
     });
 
     const unsubAdmissions = onSnapshot(
@@ -314,9 +324,24 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
 
     return () => {
       unsubExams();
+      unsubSchedules();
       unsubAdmissions();
     };
   }, []);
+
+  const activeExamSchedule = useMemo(() => {
+    return (
+      examSchedulesList.find(s => s.isActiveSession && s.sessionStatus !== 'closed') ||
+      examSchedulesList.find(s => s.sessionStatus === 'exam_day_live' || s.sessionStatus === 'registration_open') ||
+      null
+    );
+  }, [examSchedulesList]);
+
+  const closedScheduleIds = useMemo(() => {
+    return new Set(
+      examSchedulesList.filter(s => s.sessionStatus === 'closed').map(s => s.id)
+    );
+  }, [examSchedulesList]);
 
   // Build strict registered-only exam candidates enriched with admission contact info if any field was blank
   const allExamCandidates = useMemo(() => {
@@ -329,9 +354,21 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
       if (normName) admByName.set(normName, adm);
     });
 
+    // If an active exam schedule exists and has registered candidates, scope to that active sheet; otherwise exclude closed sheets
+    const activeSheetExams = activeExamSchedule
+      ? examsList.filter(ex =>
+          ex.examScheduleId === activeExamSchedule.id ||
+          (ex.examDate && activeExamSchedule.examDate && String(ex.examDate).trim().toLowerCase() === String(activeExamSchedule.examDate).trim().toLowerCase())
+        )
+      : [];
+
+    const sourceExams = activeSheetExams.length > 0
+      ? activeSheetExams
+      : examsList.filter(ex => !ex.examScheduleId || !closedScheduleIds.has(ex.examScheduleId));
+
     // Deduplicate same studentId + targetBelt exam submissions (preferring checkedIn or newest)
     const dedupMap = new Map<string, any>();
-    examsList.forEach(ex => {
+    sourceExams.forEach(ex => {
       const normId = normalizeIdToken(ex.studentId || '');
       const adm = (normId && admById.get(normId)) || admByName.get(String(ex.studentName || '').trim().toLowerCase());
 
@@ -358,18 +395,19 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
     });
 
     return Array.from(dedupMap.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-  }, [examsList, admissionsList]);
+  }, [examsList, admissionsList, activeExamSchedule, closedScheduleIds]);
 
   // Exam Day Check-In strictly shows ACTIVE / UPCOMING exam registrations (not old already-completed exams unless checked in today)
   const checkInEligibleCandidates = useMemo(() => {
     const twelveHoursAgo = Date.now() - 12 * 3600 * 1000;
     return allExamCandidates.filter(ex => {
+      if (ex.examScheduleId && closedScheduleIds.has(ex.examScheduleId)) return false;
       const st = String(ex.status || '').toLowerCase();
       if (st === 'pending' || st === 'approved' || st === 'registered') return true;
       if (ex.checkedIn && (ex.checkInTimestamp || 0) >= twelveHoursAgo) return true;
       return false;
     });
-  }, [allExamCandidates]);
+  }, [allExamCandidates, closedScheduleIds]);
 
   // Auto-select candidate if QR deep-link studentId matches uniquely
   useEffect(() => {
