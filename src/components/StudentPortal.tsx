@@ -53,6 +53,28 @@ import {
 
 const DEFAULT_STUDENT_AVATAR = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' fill='%23111'><rect width='100' height='100' fill='%231a1a1a'/><circle cx='50' cy='35' r='14' fill='%23c9a96e'/><path d='M50 50 L35 75 L30 73 L42 53 L38 50 L30 55 L28 50 L40 42 Z' fill='%23fff'/><path d='M50 50 L65 80 L72 82 L58 55 L65 48 L75 52 L78 47 L60 40 Z' fill='%23fff'/><path d='M42 45 H58 V49 H42 Z' fill='%239B1B20'/></svg>";
 
+const formatDate = (ms: any): string => {
+  if (!ms) return 'N/A';
+  try {
+    const numericMs =
+      typeof ms === 'number'
+        ? ms
+        : typeof ms?.toMillis === 'function'
+          ? ms.toMillis()
+          : typeof ms?.seconds === 'number'
+            ? ms.seconds * 1000
+            : Date.parse(String(ms));
+    if (!numericMs || isNaN(numericMs)) return String(ms);
+    return new Date(numericMs).toLocaleDateString('en-US', {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric'
+    });
+  } catch {
+    return 'N/A';
+  }
+};
+
 const playKarateBell = () => {
   try {
     const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
@@ -232,8 +254,8 @@ interface BadgeDef {
   isUnlocked: boolean;
 }
 
-function KarateBeltGraphic({ beltName }: { beltName: string }) {
-  const nameClean = beltName.toLowerCase();
+function KarateBeltGraphic({ beltName }: { beltName?: string }) {
+  const nameClean = String(beltName || '').toLowerCase();
   
   let mainColor = '#f8fafc';
   let shadingColor = '#cbd5e1';
@@ -788,10 +810,10 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
     const hasHighScore = registeredExams.some(e => 
       checkExamPassed(e) && 
       e.grade && 
-      ['A', 'A+', 'OUTSTANDING', 'DISTINCTION', 'EXCELLENT', 'A GRADE'].includes(e.grade.trim().toUpperCase())
+      ['A', 'A+', 'OUTSTANDING', 'DISTINCTION', 'EXCELLENT', 'A GRADE'].includes(String(e.grade).trim().toUpperCase())
     );
-    const isPastWhite = activeStudent.beltLevel.toLowerCase() !== 'white belt' && 
-                        !activeStudent.beltLevel.toLowerCase().includes('white');
+    const activeBeltLower = String(activeStudent.beltLevel || '').toLowerCase();
+    const isPastWhite = activeBeltLower !== '' && activeBeltLower !== 'white belt' && !activeBeltLower.includes('white');
 
     return [
       {
@@ -1689,9 +1711,9 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
   const [schedulesLoading, setSchedulesLoading] = useState(false);
   const [selectedScheduleId, setSelectedScheduleId] = useState('');
 
-  // Open exam schedules available for new registrations (excludes closed exam sheets)
+  // Open exam schedules available for new registrations (ONLY when Sensei turns Registration ON)
   const openExamSchedules = useMemo(() => {
-    return examSchedules.filter(s => s.sessionStatus !== 'closed' && s.sessionStatus !== 'results_published');
+    return examSchedules.filter(s => s.sessionStatus === 'registration_open' && s.isActiveSession === true);
   }, [examSchedules]);
 
   // Compute available exam dates across schedules and past student records
@@ -1700,15 +1722,15 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
 
     if (examSchedules && examSchedules.length > 0) {
       examSchedules.forEach(s => {
-        if (s.examDate) datesSet.add(s.examDate.trim());
+        if (s?.examDate) datesSet.add(String(s.examDate).trim());
       });
     }
 
     if (registeredExams && registeredExams.length > 0) {
       registeredExams.forEach(e => {
-        if (e.examDate) {
-          datesSet.add(e.examDate.trim());
-        } else if (e.createdAt) {
+        if (e?.examDate) {
+          datesSet.add(String(e.examDate).trim());
+        } else if (e?.createdAt) {
           datesSet.add(formatDate(e.createdAt));
         }
       });
@@ -1727,8 +1749,8 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
     if (selectedExamDateFilter === 'all') return registeredExams;
     return registeredExams.filter(exam => {
       const matchedSched = exam.examScheduleId ? examSchedules.find(s => s.id === exam.examScheduleId) : null;
-      const examDateStr = (exam.examDate || matchedSched?.examDate || formatDate(exam.createdAt) || '').toLowerCase().trim();
-      const targetFilter = selectedExamDateFilter.toLowerCase().trim();
+      const examDateStr = String(exam.examDate || matchedSched?.examDate || formatDate(exam.createdAt) || '').toLowerCase().trim();
+      const targetFilter = String(selectedExamDateFilter || '').toLowerCase().trim();
       return examDateStr.includes(targetFilter) || targetFilter.includes(examDateStr);
     });
   }, [registeredExams, selectedExamDateFilter, examSchedules]);
@@ -1787,10 +1809,14 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
 
         // Push real browser notification if supported and allowed
         if ('Notification' in window && Notification.permission === 'granted') {
-          new Notification('🥋 Lions Karate Exam Stage Reached!', {
-            body: `${activeStudent.fullName} completed ${count}/${required} classes! Now eligible for the upcoming ranking belt test.`,
-            tag: 'lkcp-exam-alert'
-          });
+          try {
+            new Notification('🥋 Lions Karate Exam Stage Reached!', {
+              body: `${activeStudent.fullName} completed ${count}/${required} classes! Now eligible for the upcoming ranking belt test.`,
+              tag: 'lkcp-exam-alert'
+            });
+          } catch (notifErr) {
+            console.warn("Notification constructor notice:", notifErr);
+          }
         }
       }
     }, (error) => {
@@ -1826,7 +1852,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
       if (urlSessionId) {
         const matchedUrlSched = records.find(r => r.id === urlSessionId);
         if (matchedUrlSched) {
-          if (matchedUrlSched.sessionStatus !== 'closed' && matchedUrlSched.sessionStatus !== 'results_published') {
+          if (matchedUrlSched.sessionStatus === 'registration_open' && matchedUrlSched.isActiveSession === true) {
             setSelectedScheduleId(matchedUrlSched.id);
           }
           if (matchedUrlSched.examDate) {
@@ -1835,15 +1861,12 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
         }
       }
 
-      // Auto-select the active open exam schedule for new registrations so parents automatically land in the right sheet
+      // Auto-select the active open exam schedule for new registrations ONLY if Sensei turned Registration ON
       setSelectedScheduleId((prev) => {
-        if (prev && records.some(r => r.id === prev && r.sessionStatus !== 'closed')) {
+        if (prev && records.some(r => r.id === prev && r.sessionStatus === 'registration_open' && r.isActiveSession === true)) {
           return prev;
         }
-        const activeOpen =
-          records.find(r => r.isActiveSession && r.sessionStatus !== 'closed' && r.sessionStatus !== 'results_published') ||
-          records.find(r => r.sessionStatus === 'registration_open' || r.sessionStatus === 'exam_day_live') ||
-          records.find(r => r.sessionStatus !== 'closed' && r.sessionStatus !== 'results_published');
+        const activeOpen = records.find(r => r.sessionStatus === 'registration_open' && r.isActiveSession === true);
         return activeOpen ? activeOpen.id : '';
       });
     }, (error) => {
@@ -2233,13 +2256,13 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
 
     const processExamsDocs = (docs: any[]) => {
       const records: ExamRecord[] = [];
-      const targetStudentId = (activeStudent.studentId || '').trim().toUpperCase();
-      const targetName = (activeStudent.fullName || '').trim().toLowerCase();
+      const targetStudentId = String(activeStudent.studentId || '').trim().toUpperCase();
+      const targetName = String(activeStudent.fullName || '').trim().toLowerCase();
 
       docs.forEach((docSnap) => {
         const data = docSnap.data ? docSnap.data() : docSnap;
-        const exStudentId = (data.studentId || '').trim().toUpperCase();
-        const exStudentName = (data.studentName || data.fullName || '').trim().toLowerCase();
+        const exStudentId = String(data.studentId || '').trim().toUpperCase();
+        const exStudentName = String(data.studentName || data.fullName || '').trim().toLowerCase();
 
         let isMatch = false;
         if (targetStudentId && exStudentId && (checkStudentIdMatch(exStudentId, targetStudentId) || checkStudentIdMatch(docSnap.id, targetStudentId) || exStudentId.replace(/[^A-Z0-9]/g, '') === targetStudentId.replace(/[^A-Z0-9]/g, ''))) {
@@ -2255,7 +2278,12 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
         }
 
         if (isMatch) {
-          const exObj = { id: docSnap.id, ...data } as ExamRecord;
+          const exObj = {
+            id: docSnap.id,
+            ...data,
+            currentBelt: data.currentBelt || data.beltLevel || 'White Belt',
+            targetBelt: data.targetBelt || data.beltLevel || 'Yellow'
+          } as ExamRecord;
           records.push(exObj);
           saveExamToLocalCache(exObj);
         }
@@ -2265,7 +2293,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
       const cleanRecords = records.filter(r => !r.id || !r.id.startsWith('verified-exam-'));
 
       // Sort newest first
-      cleanRecords.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      cleanRecords.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
       if (isMounted) {
         setRegisteredExams(cleanRecords);
 
@@ -2282,11 +2310,11 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
         setTargetBelt(getNextBeltName(detectedPrevBelt));
 
         if (records.length > 0) {
-          const realExamName = records.find(r => r.studentName && r.studentName.trim().toLowerCase() !== 'karate student')?.studentName 
-            || records.find(r => (r as any).fullName && ((r as any).fullName as string).trim().toLowerCase() !== 'karate student')?.studentName;
+          const realExamName = records.find(r => r.studentName && String(r.studentName).trim().toLowerCase() !== 'karate student')?.studentName 
+            || records.find(r => (r as any).fullName && String((r as any).fullName).trim().toLowerCase() !== 'karate student')?.studentName;
           if (realExamName) {
             setActiveStudent(prev => {
-              if (!prev || prev.fullName === 'Karate Student' || !prev.fullName || prev.fullName.trim() === '') {
+              if (!prev || prev.fullName === 'Karate Student' || !prev.fullName || String(prev.fullName).trim() === '') {
                 return { ...prev, fullName: realExamName, studentName: realExamName } as Admission;
               }
               return prev;
@@ -2393,11 +2421,11 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
 
   // Auto-detect when student's belt progress updates and trigger celebration
   useEffect(() => {
-    if (!activeStudent) return;
+    if (!activeStudent || examsLoading) return;
 
     const getBeltIdx = (bName: string) => {
       if (!bName) return 0;
-      const clean = bName.split('(')[0].toLowerCase().trim();
+      const clean = String(bName).split('(')[0].toLowerCase().trim();
       const idx = BELT_LEVELS.findIndex(b => {
         const bClean = b.name.split('(')[0].toLowerCase().trim();
         return clean === bClean || clean.includes(bClean) || bClean.includes(clean);
@@ -2406,7 +2434,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
     };
 
     let highestBeltIdx = getBeltIdx(activeStudent.beltLevel);
-    let highestBeltName = activeStudent.beltLevel;
+    let highestBeltName = activeStudent.beltLevel || 'White Belt';
 
     if (registeredExams && registeredExams.length > 0) {
       registeredExams.forEach(ex => {
@@ -2422,12 +2450,16 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
 
     const currentBeltKey = `${activeStudent.studentId}_${highestBeltName}`;
 
-    if (lastCelebratedBeltRef.current && lastCelebratedBeltRef.current !== currentBeltKey) {
+    if (
+      lastCelebratedBeltRef.current &&
+      lastCelebratedBeltRef.current.startsWith(`${activeStudent.studentId}_`) &&
+      lastCelebratedBeltRef.current !== currentBeltKey
+    ) {
       // Belt progress updated! Fire celebratory animation
       triggerBeltCelebration(highestBeltName);
     }
     lastCelebratedBeltRef.current = currentBeltKey;
-  }, [activeStudent, registeredExams]);
+  }, [activeStudent, registeredExams, examsLoading]);
 
   const performLookup = (idToSearch: string) => {
     const searchId = normalizeSearchString(idToSearch).toUpperCase();
@@ -2465,6 +2497,11 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
     const isNew = activeTab === 'exam' && !activeStudent && examMode === 'new';
     
     if (!isNew && !activeStudent) return;
+
+    if (openExamSchedules.length === 0) {
+      setFormError('Belt Exam Registration is currently closed. Please wait for Sensei to open the next exam registration window.');
+      return;
+    }
 
     if (isNew) {
       if (!newStudentName.trim()) {
@@ -2508,7 +2545,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
         openExamSchedules[0] ||
         null;
       const selectedSched =
-        examSchedules.find(s => s.id === selectedScheduleId) ||
+        openExamSchedules.find(s => s.id === selectedScheduleId) ||
         activeDefaultSched;
       const effectiveScheduleId = selectedSched ? selectedSched.id : (selectedScheduleId || '');
 
@@ -2719,16 +2756,6 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
     registeredExams.length === 0
   );
 
-  // Format simple dates
-  const formatDate = (ms: number) => {
-    if (!ms) return 'N/A';
-    return new Date(ms).toLocaleDateString('en-US', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric'
-    });
-  };
-
   return (
     <div className="bg-slate-950 py-12 md:py-20 px-4 sm:px-6 lg:px-8">
       <div className="max-w-4xl mx-auto">
@@ -2825,6 +2852,47 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
         {/* LOOKUP FORM & DIRECT NEW EXAM REGISTRATION SWITCH */}
         {!activeStudent && activeTab !== 'attendance' && (
           <div className="space-y-6">
+            {activeTab === 'exam' && !schedulesLoading && openExamSchedules.length === 0 ? (
+              <div className="bg-slate-900/50 border border-zinc-800 p-7 sm:p-9 rounded-2xl shadow-2xl max-w-2xl mx-auto text-center space-y-5">
+                <div className="w-14 h-14 rounded-2xl bg-slate-950 border border-zinc-800 flex items-center justify-center mx-auto">
+                  <Lock className="w-7 h-7 text-zinc-400" />
+                </div>
+                <div className="space-y-2">
+                  <span className="inline-flex items-center px-3 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-[10px] font-heading font-black uppercase tracking-widest text-zinc-400">
+                    Registration Status: Closed
+                  </span>
+                  <h4 className="font-title text-xl sm:text-2xl font-extrabold text-white uppercase tracking-tight">
+                    Belt Exam Registration is Currently Closed
+                  </h4>
+                  <p className="text-xs sm:text-sm text-zinc-300 font-sans leading-relaxed max-w-lg mx-auto">
+                    Exam applications open only when Sensei activates the official registration window for an upcoming belt grading date. You can still check published exam results and download official certificates anytime.
+                  </p>
+                  <p className="text-xs text-zinc-400 font-sans leading-relaxed max-w-lg mx-auto pt-1 border-t border-zinc-800/70">
+                    <strong className="text-zinc-300">हिंदी में:</strong> बेल्ट परीक्षा का ऑनलाइन पंजीकरण अभी बंद है। अगली परीक्षा की तारीख घोषित होने पर कोच द्वारा पंजीकरण चालू किया जाएगा। आप पिछले परीक्षा परिणाम और सर्टिफिकेट नीचे देख सकते हैं।
+                  </p>
+                </div>
+                <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTabState('progress')}
+                    className="w-full sm:w-auto bg-yellow-500 hover:bg-yellow-400 text-slate-950 font-heading font-black text-xs uppercase tracking-wider px-5 py-3 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-2 shadow-md"
+                  >
+                    <Award className="w-4 h-4 text-slate-950" />
+                    <span>Check Exam Results & Certificates</span>
+                  </button>
+                  <a
+                    href="https://wa.me/919049688172?text=Hello%20Sensei%20Maruti%20Jadhav,%20when%20will%20the%20next%20Karate%20Belt%20Exam%20registration%20open?"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full sm:w-auto bg-slate-950 hover:bg-slate-900 border border-zinc-800 text-zinc-200 font-heading font-black text-xs uppercase tracking-wider px-5 py-3 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-2"
+                  >
+                    <MessageCircle className="w-4 h-4 text-emerald-400" />
+                    <span>Ask Coach on WhatsApp</span>
+                  </a>
+                </div>
+              </div>
+            ) : (
+              <>
             {activeTab === 'exam' && (
               <div className="space-y-4 mb-5 max-w-lg mx-auto">
                 <div className="flex bg-slate-900/40 p-1.5 rounded-xl border border-zinc-900 w-full gap-1">
@@ -3254,6 +3322,8 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                 </div>
               </form>
             )}
+              </>
+            )}
           </div>
         )}
 
@@ -3346,6 +3416,46 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
             {/* NEW EXAMS REGISTRATION FORM COMPONENT (Sleek Accordion) */}
             <AnimatePresence>
               {(showExamForm || activeTab === 'exam') && !formSuccess && (
+                !schedulesLoading && openExamSchedules.length === 0 ? (
+                  <div className="bg-slate-900/50 border border-zinc-800 p-6 sm:p-8 rounded-2xl shadow-xl text-center space-y-4">
+                    <div className="w-12 h-12 rounded-2xl bg-slate-950 border border-zinc-800 flex items-center justify-center mx-auto">
+                      <Lock className="w-6 h-6 text-zinc-400" />
+                    </div>
+                    <div className="space-y-1.5">
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[10px] font-heading font-black uppercase tracking-widest text-zinc-400">
+                        Registration Closed
+                      </span>
+                      <h4 className="font-title text-lg sm:text-xl font-extrabold text-white uppercase tracking-tight">
+                        Belt Exam Registration is Currently Closed
+                      </h4>
+                      <p className="text-xs text-zinc-300 font-sans leading-relaxed max-w-md mx-auto">
+                        Sensei has currently turned off online belt exam applications. Your child&apos;s past exam results and official certificates remain available below.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowExamForm(false);
+                          setActiveTabState('progress');
+                        }}
+                        className="bg-yellow-500 hover:bg-yellow-400 text-slate-950 font-heading font-black text-[11px] uppercase tracking-wider px-4 py-2.5 rounded-xl transition-all cursor-pointer flex items-center gap-1.5"
+                      >
+                        <Award className="w-3.5 h-3.5 text-slate-950" />
+                        <span>View Progress & Exam Results</span>
+                      </button>
+                      <a
+                        href="https://wa.me/919049688172?text=Hello%20Sensei%20Maruti%20Jadhav,%20when%20will%20the%20next%20Karate%20Belt%20Exam%20registration%20open?"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="bg-slate-950 hover:bg-slate-900 border border-zinc-800 text-zinc-200 font-heading font-black text-[11px] uppercase tracking-wider px-4 py-2.5 rounded-xl transition-all cursor-pointer flex items-center gap-1.5"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Ask Coach on WhatsApp</span>
+                      </a>
+                    </div>
+                  </div>
+                ) : (
                 <form 
                   onSubmit={handleRegisterExam}
                   className="bg-slate-900/60 border border-zinc-850 p-6 sm:p-8 rounded-2xl relative shadow-xl space-y-5"
@@ -3644,6 +3754,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                     </div>
                   </div>
                 </form>
+                )
               )}
             </AnimatePresence>
 
@@ -3882,7 +3993,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                     <span>Celebrate Progress 🎉</span>
                   </button>
                   <span className="text-[10px] font-mono font-bold text-yellow-500 uppercase tracking-widest bg-yellow-500/5 px-2.5 py-1 rounded border border-yellow-500/20 shadow-sm">
-                    CHILD'S CURRENT BELT: {activeStudent.beltLevel.split(' (')[0]}
+                    CHILD'S CURRENT BELT: {String(activeStudent.beltLevel || 'White Belt').split(' (')[0]}
                   </span>
                 </div>
               </div>
@@ -3892,7 +4003,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                 {(() => {
                   const getBeltIdx = (bName: string) => {
                     if (!bName) return 0;
-                    const clean = bName.split('(')[0].toLowerCase().trim();
+                    const clean = String(bName).split('(')[0].toLowerCase().trim();
                     const idx = BELT_LEVELS.findIndex(b => {
                       const bClean = b.name.split('(')[0].toLowerCase().trim();
                       return clean === bClean || clean.includes(bClean) || bClean.includes(clean);
@@ -4079,7 +4190,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                           <div>
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="text-xs font-title font-black text-yellow-500 uppercase tracking-wider">
-                                {exam.targetBelt.split(' (')[0]} BELT EXAM {isResultPublished ? 'RESULT' : 'REGISTRATION'}
+                                {String(exam.targetBelt || 'Shotokan').split(' (')[0]} BELT EXAM {isResultPublished ? 'RESULT' : 'REGISTRATION'}
                               </span>
                               <span className="text-[10px] font-mono text-zinc-500">
                                 Applied On: {formatDate(exam.createdAt)}
@@ -4094,7 +4205,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                               {activeStudent?.fullName || exam.studentName} <span className="text-zinc-500 font-mono text-xs">({activeStudent?.studentId || exam.studentId})</span>
                             </h4>
                             <p className="text-[11px] font-mono text-zinc-400 mt-0.5">
-                              Previous Belt: <span className="text-zinc-200">{exam.currentBelt?.split(' (')[0]}</span> → Exam For: <strong className="text-emerald-400">{exam.targetBelt?.split(' (')[0]}</strong>
+                              Previous Belt: <span className="text-zinc-200">{String(exam.currentBelt || 'White Belt').split(' (')[0]}</span> → Exam For: <strong className="text-emerald-400">{String(exam.targetBelt || 'Yellow').split(' (')[0]}</strong>
                             </p>
                           </div>
 
@@ -4110,7 +4221,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                               </span>
                             ) : isPassed ? (
                               <span className="text-[10.5px] font-heading font-black uppercase text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-lg border border-emerald-500/30">
-                                PASSED - {exam.targetBelt?.split(' (')[0]} AWARDED 🎉
+                                PASSED - {String(exam.targetBelt || 'Shotokan').split(' (')[0]} AWARDED 🎉
                               </span>
                             ) : isFailed ? (
                               <span className="text-[10.5px] font-heading font-black uppercase text-red-400 bg-red-500/10 px-3 py-1 rounded-lg border border-red-500/30">
@@ -4631,7 +4742,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                   <div className="text-center">
                     <span className="text-[10px] font-mono text-zinc-400 uppercase tracking-widest block">CURRENT RANK STAGE</span>
                     <span className="text-lg sm:text-xl font-heading font-black text-yellow-400 uppercase tracking-wider block mt-0.5">
-                      {celebratedBeltName.split('(')[0]}
+                      {String(celebratedBeltName || 'Shotokan Belt').split('(')[0]}
                     </span>
                   </div>
                 </motion.div>
@@ -4651,7 +4762,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                   </button>
 
                   <a
-                    href={`https://wa.me/?text=${encodeURIComponent(`🎉 Super proud moment! My child *${activeStudent?.fullName || 'Student'}* (Roll ID: ${activeStudent?.studentId || ''}) has achieved the *${celebratedBeltName.split('(')[0]} Belt* in Karate at Lions Karate Club Pune! 🥋🏆`)}`}
+                    href={`https://wa.me/?text=${encodeURIComponent(`🎉 Super proud moment! My child *${activeStudent?.fullName || 'Student'}* (Roll ID: ${activeStudent?.studentId || ''}) has achieved the *${String(celebratedBeltName || 'Shotokan').split('(')[0]} Belt* in Karate at Lions Karate Club Pune! 🥋🏆`)}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="flex-1 min-w-[140px] bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-black text-xs uppercase tracking-wider py-3 px-4 rounded-xl flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-600/20 active:scale-95 transition-all cursor-pointer"
