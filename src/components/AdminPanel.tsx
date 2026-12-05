@@ -1889,19 +1889,23 @@ export default function AdminPanel() {
       const syncAdmissionBelt = async (nextBelt: string) => {
         if (!nextBelt) return;
         const targetStudent = findTargetAdmission();
+        const admissionPatch: Record<string, any> = {
+          beltLevel: nextBelt,
+          updatedAt: Date.now()
+        };
+        if (gradingExam.schoolName) {
+          admissionPatch.schoolName = gradingExam.schoolName;
+        }
+        if (gradingExam.branch && (!targetStudent || !targetStudent.branch)) {
+          admissionPatch.branch = gradingExam.branch;
+        }
         if (targetStudent) {
-          await updateDoc(doc(db, 'admissions', targetStudent.id), {
-            beltLevel: nextBelt,
-            updatedAt: Date.now()
-          });
+          await updateDoc(doc(db, 'admissions', targetStudent.id), admissionPatch);
         } else if (gradingExam.studentId) {
           const q = query(collection(db, 'admissions'), where('studentId', '==', gradingExam.studentId));
           const snap = await getDocs(q);
           if (!snap.empty) {
-            await updateDoc(doc(db, 'admissions', snap.docs[0].id), {
-              beltLevel: nextBelt,
-              updatedAt: Date.now()
-            });
+            await updateDoc(doc(db, 'admissions', snap.docs[0].id), admissionPatch);
           }
         }
       };
@@ -2055,14 +2059,25 @@ export default function AdminPanel() {
             updatedAt: Date.now()
           });
           if (turnOn && e.status === 'passed' && e.targetBelt) {
-            const targetStudent = admissions.find(s =>
-              (s.studentId || '').trim().toUpperCase() === (e.studentId || '').trim().toUpperCase()
-            );
+            const targetStudent =
+              admissions.find(s =>
+                (s.studentId || '').trim().toUpperCase() === (e.studentId || '').trim().toUpperCase()
+              ) ||
+              admissions.find(s =>
+                (s.fullName || '').trim().toLowerCase() === (e.studentName || '').trim().toLowerCase()
+              );
             if (targetStudent) {
-              await updateDoc(doc(db, 'admissions', targetStudent.id), {
+              const admissionPatch: Record<string, any> = {
                 beltLevel: e.targetBelt,
                 updatedAt: Date.now()
-              });
+              };
+              if (e.schoolName) {
+                admissionPatch.schoolName = e.schoolName;
+              }
+              if (e.branch && !targetStudent.branch) {
+                admissionPatch.branch = e.branch;
+              }
+              await updateDoc(doc(db, 'admissions', targetStudent.id), admissionPatch);
             }
           }
         })

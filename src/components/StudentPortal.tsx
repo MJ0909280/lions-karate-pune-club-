@@ -1774,19 +1774,33 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
   const [newStudentName, setNewStudentName] = useState('');
   const [newStudentCurrentBelt, setNewStudentCurrentBelt] = useState(BELT_LEVELS[0].name);
 
-  // Automated Progress Status & Alert states
+  // Sub-tab switcher inside the Student Profile ('result' opens first by default; 'progress-card' opens on click)
+  const [portalDetailTab, setPortalDetailTab] = useState<'result' | 'progress-card'>('result');
+
+  // Automated Progress Status & Alert states (lazy-loaded only when parent clicks Child Progress Card tab)
   const [attendanceCount, setAttendanceCount] = useState<number>(0);
   const [attendanceLoading, setAttendanceLoading] = useState<boolean>(false);
   const [hasShownAlert, setHasShownAlert] = useState<boolean>(false);
+  const attendanceLoadedStudentIdRef = React.useRef<string>('');
 
-  // Real-time listener for child's class attendance logs
+  // Lazy one-time fetch for child's class attendance count (0 reads on initial Result view; loads only when 'progress-card' tab is opened)
   useEffect(() => {
     if (!activeStudent) {
       setAttendanceCount(0);
       setHasShownAlert(false);
+      attendanceLoadedStudentIdRef.current = '';
       return;
     }
 
+    if (portalDetailTab !== 'progress-card') {
+      return;
+    }
+
+    if (attendanceLoadedStudentIdRef.current === activeStudent.studentId) {
+      return;
+    }
+
+    let isMounted = true;
     setAttendanceLoading(true);
     const attendanceRef = collection(db, 'attendance');
     const q = query(
@@ -1795,55 +1809,39 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
       where('status', '==', 'Present')
     );
 
-    // Track in real-time if a coach checks them in during class
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const count = snapshot.size;
-      setAttendanceCount(count);
-      setAttendanceLoading(false);
+    getDocs(q)
+      .then((snapshot) => {
+        if (!isMounted) return;
+        const count = snapshot.size;
+        attendanceLoadedStudentIdRef.current = activeStudent.studentId;
+        setAttendanceCount(count);
+        setAttendanceLoading(false);
 
-      const { required } = getRequiredClassesForCurrentBelt(activeStudent.beltLevel);
-      if (count >= required && !hasShownAlert) {
-        setHasShownAlert(true);
-        // Play traditional resonant Karate Bell chime
-        playKarateBell();
-
-        // Push real browser notification if supported and allowed
-        if ('Notification' in window && Notification.permission === 'granted') {
-          try {
-            new Notification('🥋 Lions Karate Exam Stage Reached!', {
-              body: `${activeStudent.fullName} completed ${count}/${required} classes! Now eligible for the upcoming ranking belt test.`,
-              tag: 'lkcp-exam-alert'
-            });
-          } catch (notifErr) {
-            console.warn("Notification constructor notice:", notifErr);
-          }
+        const { required } = getRequiredClassesForCurrentBelt(activeStudent.beltLevel);
+        if (count >= required && !hasShownAlert) {
+          setHasShownAlert(true);
         }
-      }
-    }, (error) => {
-      console.error("Failed to load student attendance logs:", error);
-      setAttendanceLoading(false);
-    });
-
-    return () => unsubscribe();
-  }, [activeStudent, hasShownAlert]);
-
-  // Sync scheduled exams dynamically from db & auto-bind active exam session
-  useEffect(() => {
-    setSchedulesLoading(true);
-    const schedulesRef = collection(db, 'exam_schedules');
-    const unsubscribe = onSnapshot(schedulesRef, (snapshot) => {
-      const records: any[] = [];
-      snapshot.forEach((docSnap) => {
-        records.push({
-          id: docSnap.id,
-          ...docSnap.data()
-        });
+      })
+      .catch((error) => {
+        console.warn("Failed to load student attendance logs:", error);
+        if (isMounted) setAttendanceLoading(false);
       });
-      records.sort((a, b) => b.createdAt - a.createdAt);
+
+    return () => {
+      isMounted = false;
+    };
+  }, [activeStudent?.studentId, activeStudent?.beltLevel, portalDetailTab, hasShownAlert]);
+
+  // One-time fetch of scheduled exams (with local cache fallback to protect Firestore quota)
+  useEffect(() => {
+    let isMounted = true;
+    const SCHEDULES_CACHE_KEY = 'lkcp_cached_schedules_v1';
+
+    const applySchedules = (records: any[]) => {
+      if (!isMounted) return;
       setExamSchedules(records);
       setSchedulesLoading(false);
 
-      // Parse optional sessionId from URL / hash query string
       const hash = window.location.hash || '';
       const hashQuery = hash.includes('?') ? new URLSearchParams(hash.substring(hash.indexOf('?'))) : new URLSearchParams();
       const urlQuery = new URLSearchParams(window.location.search);
@@ -1856,12 +1854,11 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
             setSelectedScheduleId(matchedUrlSched.id);
           }
           if (matchedUrlSched.examDate) {
-            setSelectedExamDateFilter(matchedUrlSched.examDate.trim());
+            setSelectedExamDateFilter(String(matchedUrlSched.examDate).trim());
           }
         }
       }
 
-      // Auto-select the active open exam schedule for new registrations ONLY if Sensei turned Registration ON
       setSelectedScheduleId((prev) => {
         if (prev && records.some(r => r.id === prev && r.sessionStatus === 'registration_open' && r.isActiveSession === true)) {
           return prev;
@@ -1869,12 +1866,42 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
         const activeOpen = records.find(r => r.sessionStatus === 'registration_open' && r.isActiveSession === true);
         return activeOpen ? activeOpen.id : '';
       });
-    }, (error) => {
-      console.error("Failed to load upcoming exam schedules:", error);
-      setSchedulesLoading(false);
-    });
+    };
 
-    return () => unsubscribe();
+    try {
+      const cachedRaw = safeLocalStorage.getItem(SCHEDULES_CACHE_KEY);
+      if (cachedRaw) {
+        const parsed = JSON.parse(cachedRaw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          applySchedules(parsed);
+        }
+      }
+    } catch {}
+
+    setSchedulesLoading(true);
+    getDocs(collection(db, 'exam_schedules'))
+      .then((snapshot) => {
+        const records: any[] = [];
+        snapshot.forEach((docSnap) => {
+          records.push({
+            id: docSnap.id,
+            ...docSnap.data()
+          });
+        });
+        records.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+        try {
+          safeLocalStorage.setItem(SCHEDULES_CACHE_KEY, JSON.stringify(records));
+        } catch {}
+        applySchedules(records);
+      })
+      .catch((error) => {
+        console.warn("Failed to load upcoming exam schedules:", error);
+        if (isMounted) setSchedulesLoading(false);
+      });
+
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
   // Real-time active student snapshot listener for instant profile updates
@@ -1992,7 +2019,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
 
       if (bestScore <= 0) return { score: 0, student: null };
 
-      const matchedNameRaw = (data.fullName || data.studentName || data.childName || data.name || 'Karate Student').trim();
+      const matchedNameRaw = String(data.fullName || data.studentName || data.childName || data.name || 'Karate Student').trim();
       const matchedId = stIds.find(id => id.toUpperCase().includes('LKCP')) || stIds[0] || searchUpper;
 
       const studentObj = {
@@ -2064,7 +2091,6 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
         candidateIds.add(cleanRaw);
         if (searchAlphaNum) candidateIds.add(searchAlphaNum);
 
-        // Extract numbers to build standard candidate Roll IDs (handles 128 vs LKCP-2026-128 vs LKCP-2026-0128)
         if (searchDigits) {
           const serialNum = parseInt(searchDigits.slice(-4), 10);
           if (!isNaN(serialNum) && serialNum > 0) {
@@ -2087,7 +2113,6 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
         // 1. Ultra efficient batch indexed queries across Admissions and Exams (1-2 reads total)
         try {
           if (candidateList.length > 0) {
-            // Admissions indexed search by Roll ID batch
             try {
               const admInSnap = await getDocs(query(collection(db, 'admissions'), where('studentId', 'in', candidateList.slice(0, 10))));
               admInSnap.forEach((d) => {
@@ -2098,8 +2123,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                   saveStudentToLocalCache(student);
                 }
               });
-            } catch (err) {
-              // Fallback to targeted individual queries if 'in' fails
+            } catch {
               for (const cid of candidateList.slice(0, 4)) {
                 try {
                   const qSnap = await getDocs(query(collection(db, 'admissions'), where('studentId', '==', cid)));
@@ -2115,7 +2139,6 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
               }
             }
 
-            // Exams indexed search by Roll ID batch
             if (globalBestScore < 700) {
               try {
                 const examInSnap = await getDocs(query(collection(db, 'exams'), where('studentId', 'in', candidateList.slice(0, 10))));
@@ -2127,7 +2150,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                     saveStudentToLocalCache(student);
                   }
                 });
-              } catch (err) {
+              } catch {
                 for (const cid of candidateList.slice(0, 4)) {
                   try {
                     const qSnap = await getDocs(query(collection(db, 'exams'), where('studentId', '==', cid)));
@@ -2145,7 +2168,6 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
             }
           }
 
-          // Search by phone if digits entered
           if (globalBestScore < 700 && searchDigits.length >= 7) {
             try {
               const phoneSnap = await getDocs(query(collection(db, 'admissions'), where('phone', '==', searchDigits)));
@@ -2163,7 +2185,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
           console.warn("Direct targeted query note:", e);
         }
 
-        // Exit if targeted query found the student
+        // Exit immediately if targeted query found the student
         if (globalBestScore >= 700 && globalBestStudent) {
           if (isMounted && !matchFound) {
             setFoundStudent(globalBestStudent);
@@ -2172,10 +2194,10 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
           return;
         }
 
-        // 2. Fallback scan across Admissions (if indexed Roll ID search did not match)
+        // 2. Low-quota fallback scan (60 docs max instead of 250) only if indexed Roll ID search did not match
         if (globalBestScore < 700) {
           try {
-            const admSnap = await getDocs(query(collection(db, 'admissions'), limit(250)));
+            const admSnap = await getDocs(query(collection(db, 'admissions'), limit(60)));
             admSnap.forEach((d) => {
               const { score, student } = evaluateDocMatch(d);
               if (score > globalBestScore && student) {
@@ -2192,10 +2214,9 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
           }
         }
 
-        // 3. Fallback scan across Exams (if still unmatched)
         if (globalBestScore < 700) {
           try {
-            const examSnap = await getDocs(query(collection(db, 'exams'), limit(250)));
+            const examSnap = await getDocs(query(collection(db, 'exams'), limit(60)));
             examSnap.forEach((d) => {
               const { score, student } = evaluateDocMatch(d);
               if (score > globalBestScore && student) {
@@ -2220,10 +2241,7 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
           setSearchError(`No active student record found matching "${cleanRaw}". Please verify the Roll ID or student name with your coach.`);
         }
       } catch (err: any) {
-        if (!isMounted) return;
-        
-        // If local cache provided the student, don't show an error screen!
-        if (matchFound) return;
+        if (!isMounted || matchFound) return;
 
         setSearching(false);
         setActiveStudent(null);
@@ -2244,9 +2262,9 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
     };
   }, [activeStudentId, searchNonce]);
 
-  // Fetch student exams list dynamically using targeted queries & local cache
+  // Fetch student exams list dynamically using targeted queries & auto-connect Student <-> Exam profile state
   useEffect(() => {
-    if (!activeStudent) {
+    if (!activeStudent?.studentId) {
       setRegisteredExams([]);
       return;
     }
@@ -2289,53 +2307,79 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
         }
       });
 
-      // Filter out any synthesized records
       const cleanRecords = records.filter(r => !r.id || !r.id.startsWith('verified-exam-'));
-
-      // Sort newest first
       cleanRecords.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+
       if (isMounted) {
         setRegisteredExams(cleanRecords);
 
-        // Auto-detect highest verified belt across admission profile & any passed exam records
+        // Connect Student <-> Exam profile state: auto-detect highest promoted belt & schoolName across exam records
         let highestIdx = findBeltIndex(activeStudent.beltLevel);
+        let latestSchoolName = activeStudent.schoolName || '';
+        let latestBranch = activeStudent.branch || '';
+
         cleanRecords.forEach(r => {
-          if (checkExamPassed(r) && r.targetBelt) {
+          if ((r.isPublished !== false) && checkExamPassed(r) && r.targetBelt) {
             const idx = findBeltIndex(r.targetBelt);
             if (idx > highestIdx) highestIdx = idx;
           }
+          if (!latestSchoolName && r.schoolName) {
+            latestSchoolName = r.schoolName;
+          }
+          if (!latestBranch && r.branch) {
+            latestBranch = r.branch;
+          }
         });
+
         const detectedPrevBelt = BELT_LEVELS[highestIdx]?.name || activeStudent.beltLevel || BELT_LEVELS[0].name;
         setManualCurrentBelt(detectedPrevBelt);
         setTargetBelt(getNextBeltName(detectedPrevBelt));
-
-        if (records.length > 0) {
-          const realExamName = records.find(r => r.studentName && String(r.studentName).trim().toLowerCase() !== 'karate student')?.studentName 
-            || records.find(r => (r as any).fullName && String((r as any).fullName).trim().toLowerCase() !== 'karate student')?.studentName;
-          if (realExamName) {
-            setActiveStudent(prev => {
-              if (!prev || prev.fullName === 'Karate Student' || !prev.fullName || String(prev.fullName).trim() === '') {
-                return { ...prev, fullName: realExamName, studentName: realExamName } as Admission;
-              }
-              return prev;
-            });
-          }
+        if (latestSchoolName && !schoolName) {
+          setSchoolName(latestSchoolName);
         }
+
+        const realExamName = cleanRecords.find(r => r.studentName && String(r.studentName).trim().toLowerCase() !== 'karate student')?.studentName
+          || cleanRecords.find(r => (r as any).fullName && String((r as any).fullName).trim().toLowerCase() !== 'karate student')?.studentName;
+
+        setActiveStudent(prev => {
+          if (!prev) return prev;
+          const updatedName = (prev.fullName === 'Karate Student' || !prev.fullName || String(prev.fullName).trim() === '') && realExamName
+            ? realExamName
+            : prev.fullName;
+          const updatedBelt = detectedPrevBelt || prev.beltLevel;
+          const updatedSchool = prev.schoolName || latestSchoolName;
+          const updatedBranch = prev.branch || latestBranch;
+
+          if (
+            updatedName !== prev.fullName ||
+            updatedBelt !== prev.beltLevel ||
+            updatedSchool !== prev.schoolName ||
+            updatedBranch !== prev.branch
+          ) {
+            const syncedStudent = {
+              ...prev,
+              fullName: updatedName,
+              beltLevel: updatedBelt,
+              schoolName: updatedSchool,
+              branch: updatedBranch
+            } as Admission;
+            saveStudentToLocalCache(syncedStudent);
+            return syncedStudent;
+          }
+          return prev;
+        });
+
         setExamsLoading(false);
       }
     };
 
-    // Always query live Firestore for exam state so 1-time result lock and latest grades are authoritative
-
-    // 1. Fetch via targeted indexed queries on exams collection
-    const targetId = (activeStudent.studentId || '').trim();
-    const targetPhone = (activeStudent.phone || activeStudent.whatsApp || '').replace(/\D/g, '');
+    const targetId = String(activeStudent.studentId || '').trim();
+    const targetPhone = String(activeStudent.phone || activeStudent.whatsApp || '').replace(/\D/g, '');
 
     const runTargetedExamFetch = async () => {
       try {
         const examDocsMap = new Map<string, any>();
 
-        // Build candidate search variations for studentId
         const candidateIds = new Set<string>();
         if (targetId) {
           candidateIds.add(targetId);
@@ -2368,44 +2412,44 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
             const qIn = query(collection(db, 'exams'), where('studentId', 'in', candidateList.slice(0, 10)));
             const snapIn = await getDocs(qIn);
             snapIn.forEach(d => examDocsMap.set(d.id, d));
-          } catch (eIn) {
+          } catch {
             for (const cid of candidateList.slice(0, 4)) {
               try {
                 const q1 = query(collection(db, 'exams'), where('studentId', '==', cid));
                 const snap1 = await getDocs(q1);
                 snap1.forEach(d => examDocsMap.set(d.id, d));
-              } catch (e1) {}
+              } catch {}
             }
           }
         }
 
-        if (activeStudent.fullName && activeStudent.fullName !== 'Karate Student') {
+        if (examDocsMap.size === 0 && activeStudent.fullName && activeStudent.fullName !== 'Karate Student') {
           try {
             const qName = query(collection(db, 'exams'), where('studentName', '==', activeStudent.fullName));
             const snapName = await getDocs(qName);
             snapName.forEach(d => examDocsMap.set(d.id, d));
-          } catch (eN) {}
+          } catch {}
         }
 
-        if (targetPhone && targetPhone.length >= 7) {
+        if (examDocsMap.size === 0 && targetPhone && targetPhone.length >= 7) {
           try {
             const q2 = query(collection(db, 'exams'), where('parentPhone', '==', targetPhone));
             const snap2 = await getDocs(q2);
             snap2.forEach(d => examDocsMap.set(d.id, d));
-          } catch (e2) {}
+          } catch {}
         }
 
         if (examDocsMap.size === 0) {
           try {
-            const fallbackSnap = await getDocs(query(collection(db, 'exams'), limit(250)));
+            const fallbackSnap = await getDocs(query(collection(db, 'exams'), limit(60)));
             fallbackSnap.forEach(d => examDocsMap.set(d.id, d));
-          } catch (e3) {}
+          } catch {}
         }
 
         if (isMounted) {
           processExamsDocs(Array.from(examDocsMap.values()));
         }
-      } catch (err) {
+      } catch {
         if (isMounted) setExamsLoading(false);
       }
     };
@@ -2415,59 +2459,16 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
     return () => {
       isMounted = false;
     };
-  }, [activeStudent]);
-
-  // Unlimited Parent Result Viewing enabled: results remain unlocked so parents can view and download certificates anytime.
-
-  // Auto-detect when student's belt progress updates and trigger celebration
-  useEffect(() => {
-    if (!activeStudent || examsLoading) return;
-
-    const getBeltIdx = (bName: string) => {
-      if (!bName) return 0;
-      const clean = String(bName).split('(')[0].toLowerCase().trim();
-      const idx = BELT_LEVELS.findIndex(b => {
-        const bClean = b.name.split('(')[0].toLowerCase().trim();
-        return clean === bClean || clean.includes(bClean) || bClean.includes(clean);
-      });
-      return idx !== -1 ? idx : 0;
-    };
-
-    let highestBeltIdx = getBeltIdx(activeStudent.beltLevel);
-    let highestBeltName = activeStudent.beltLevel || 'White Belt';
-
-    if (registeredExams && registeredExams.length > 0) {
-      registeredExams.forEach(ex => {
-        if ((ex.isPublished !== false) && (ex.status === 'passed' || ex.status === 'promoted') && ex.targetBelt) {
-          const exIdx = getBeltIdx(ex.targetBelt);
-          if (exIdx > highestBeltIdx) {
-            highestBeltIdx = exIdx;
-            highestBeltName = ex.targetBelt;
-          }
-        }
-      });
-    }
-
-    const currentBeltKey = `${activeStudent.studentId}_${highestBeltName}`;
-
-    if (
-      lastCelebratedBeltRef.current &&
-      lastCelebratedBeltRef.current.startsWith(`${activeStudent.studentId}_`) &&
-      lastCelebratedBeltRef.current !== currentBeltKey
-    ) {
-      // Belt progress updated! Fire celebratory animation
-      triggerBeltCelebration(highestBeltName);
-    }
-    lastCelebratedBeltRef.current = currentBeltKey;
-  }, [activeStudent, registeredExams, examsLoading]);
+  }, [activeStudent?.studentId]);
 
   const performLookup = (idToSearch: string) => {
     const searchId = normalizeSearchString(idToSearch).toUpperCase();
     if (!searchId) return;
 
-    // Reset open-session unlocked view set so subsequent lookups respect Firestore lock
     setSessionUnlockedExamIds([]);
     lockTriggeredRef.current.clear();
+    setPortalDetailTab('result');
+    attendanceLoadedStudentIdRef.current = '';
 
     setStudentIdInput(searchId);
     safeLocalStorage.setItem('lkcp_portal_student_id', searchId);
@@ -2483,6 +2484,8 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
   const handleLogoutPortal = () => {
     setSessionUnlockedExamIds([]);
     lockTriggeredRef.current.clear();
+    setPortalDetailTab('result');
+    attendanceLoadedStudentIdRef.current = '';
     setManualCurrentBelt('');
     setActiveStudent(null);
     setActiveStudentId(null);
@@ -2570,10 +2573,10 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
           console.warn("Name lookup query failed: ", nameErr);
         }
 
-        // 2. Case-insensitive lookup as fallback across all admissions for complete safety
+        // 2. Bounded case-insensitive lookup as fallback
         if (!foundAdmission) {
           try {
-            const admissionsSnap = await getDocs(collection(db, 'admissions'));
+            const admissionsSnap = await getDocs(query(collection(db, 'admissions'), limit(80)));
             const match = admissionsSnap.docs.find(d => {
               const dName = (d.data().fullName || '').trim().toLowerCase();
               return dName === trimmedName;
@@ -2591,17 +2594,6 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
           studentId = foundAdmission.studentId;
           studentName = foundAdmission.fullName;
           currentBeltVal = foundAdmission.beltLevel || newStudentCurrentBelt;
-
-          try {
-            await updateDoc(doc(db, 'admissions', foundAdmission.id), {
-              parentName: parentName.trim() || foundAdmission.parentName || 'Parent / Legal Guardian',
-              phone: parentPhone.trim() || foundAdmission.phone,
-              whatsApp: parentPhone.trim() || foundAdmission.whatsApp,
-              updatedAt: Date.now()
-            });
-          } catch (updErr) {
-            console.warn("Minor background admission sync on re-registration:", updErr);
-          }
         } else {
           // Standard brand-new student path
           studentId = await generateSequentialStudentId();
@@ -3337,10 +3329,10 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
         {activeStudent && activeTab !== 'attendance' && (
           <div className="space-y-8">
             
-            {/* Student Header row */}
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-900/30 border border-zinc-900/80 p-5 rounded-2xl">
+            {/* Student Identity Header Box */}
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-900/50 border border-zinc-800 p-5 rounded-2xl">
               <div className="flex items-center space-x-4">
-                <div className="w-16 h-16 rounded-full overflow-hidden border-2 border-yellow-500/20 bg-slate-950 shadow-md flex-shrink-0">
+                <div className="w-16 h-16 rounded-full overflow-hidden border-2 border-yellow-500/30 bg-slate-950 shadow-md flex-shrink-0">
                   <img 
                     src={activeStudent.photoUrl || DEFAULT_STUDENT_AVATAR} 
                     alt={activeStudent.fullName} 
@@ -3349,46 +3341,32 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                   />
                 </div>
                 <div>
-                  <div className="flex items-center space-x-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-heading font-black text-xs text-yellow-500 font-mono select-all tracking-wider">
                       {activeStudent.studentId}
                     </span>
                     <span className="h-1 w-1 rounded-full bg-zinc-700" />
-                    <span className="text-[10px] uppercase font-bold text-zinc-500 font-serif">
+                    <span className="text-[10px] uppercase font-bold text-zinc-400 font-sans">
                       {activeStudent.branch || "Manajinager Branch"}
+                    </span>
+                    <span className="inline-flex items-center px-2 py-0.5 rounded bg-yellow-500/10 border border-yellow-500/30 text-yellow-400 text-[10px] font-heading font-black uppercase tracking-wider">
+                      🥋 {String(activeStudent.beltLevel || 'White Belt').split(' (')[0]}
                     </span>
                   </div>
                   <h3 className="font-title text-xl font-extrabold text-white uppercase tracking-tight mt-1">
                     {activeStudent.fullName}
                   </h3>
-                  <p className="text-[10px] text-zinc-500 leading-none mt-1.5 flex items-center gap-1 font-mono">
-                    <Calendar className="w-3 h-3 text-zinc-650" />
-                    JOINED: {formatDate(activeStudent.joiningDate || activeStudent.approvedAt || activeStudent.createdAt)}
-                  </p>
-
-                  {/* Dynamic automated mini skill badges display */}
-                  {(() => {
-                    const unlocked = getStudentBadges().filter(b => b.isUnlocked);
-                    if (unlocked.length === 0) return null;
-                    return (
-                      <div className="flex flex-wrap items-center gap-1.5 mt-3 select-none">
-                        <span className="text-[8px] uppercase font-black text-zinc-500 tracking-wider mr-0.5">Badges:</span>
-                        {unlocked.map(badge => {
-                          const BadgeIcon = badge.icon;
-                          return (
-                            <div 
-                              key={badge.id}
-                              title={`${badge.name}: ${badge.description}`}
-                              className={`inline-flex items-center space-x-1 px-2 py-0.5 rounded-full border ${badge.borderColor} ${badge.bgColor} ${badge.textColor} text-[8.5px] font-heading font-black uppercase tracking-wide cursor-help shadow-sm transition-all hover:scale-105`}
-                            >
-                              <BadgeIcon className="w-2.5 h-2.5 shrink-0" />
-                              <span>{badge.name}</span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    );
-                  })()}
+                  <div className="flex flex-wrap items-center gap-3 mt-1.5 text-[10.5px] text-zinc-400 font-mono">
+                    <span className="flex items-center gap-1">
+                      <Calendar className="w-3 h-3 text-zinc-500" />
+                      JOINED: {formatDate(activeStudent.joiningDate || activeStudent.approvedAt || activeStudent.createdAt)}
+                    </span>
+                    {activeStudent.schoolName && (
+                      <span className="flex items-center gap-1 text-zinc-300 font-sans">
+                        • 🏫 {activeStudent.schoolName}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -3405,13 +3383,88 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                 <button
                   type="button"
                   onClick={handleLogoutPortal}
-                  className="bg-slate-950 hover:bg-slate-900 border border-zinc-850 hover:border-zinc-700 text-zinc-400 hover:text-white font-heading font-black text-[10px] uppercase tracking-widest px-4 py-2.5 rounded-lg transition-all cursor-pointer flex items-center space-x-1.5"
+                  className="bg-slate-950 hover:bg-slate-900 border border-zinc-800 hover:border-zinc-700 text-zinc-300 hover:text-white font-heading font-black text-[10px] uppercase tracking-widest px-4 py-2.5 rounded-lg transition-all cursor-pointer flex items-center space-x-1.5"
                 >
-                  <User className="w-3.5 h-3.5 text-zinc-500" />
+                  <User className="w-3.5 h-3.5 text-zinc-400" />
                   <span>Change Student</span>
                 </button>
               </div>
             </div>
+
+            {/* 2-TAB BOX SWITCHER: Exam Result & Certificate vs Child Belt Progress Card */}
+            {activeTab === 'progress' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-950/90 border border-zinc-800 p-2 rounded-2xl">
+                <button
+                  type="button"
+                  onClick={() => setPortalDetailTab('result')}
+                  className={`flex items-center justify-between px-4 py-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                    portalDetailTab === 'result'
+                      ? 'bg-yellow-500/15 border-yellow-500 text-white shadow-md'
+                      : 'bg-slate-900/40 border-zinc-850 text-zinc-400 hover:text-white hover:border-zinc-700'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div className={`w-9 h-9 rounded-lg flex items-center justify-center border ${
+                      portalDetailTab === 'result'
+                        ? 'bg-yellow-500 text-slate-950 border-yellow-400'
+                        : 'bg-slate-950 text-zinc-400 border-zinc-800'
+                    }`}>
+                      <Award className="w-4.5 h-4.5 stroke-[2.5]" />
+                    </div>
+                    <div>
+                      <span className="font-heading font-black text-xs uppercase tracking-wider block">
+                        Exam Result & Certificate
+                      </span>
+                      <span className="text-[10.5px] text-zinc-400 font-sans block mt-0.5">
+                        View official marksheet, grade & certificate PDF
+                      </span>
+                    </div>
+                  </div>
+                  <span className={`text-[10px] font-mono font-bold px-2.5 py-1 rounded-md border ${
+                    portalDetailTab === 'result'
+                      ? 'bg-yellow-500 text-slate-950 border-yellow-400'
+                      : 'bg-slate-950 text-zinc-400 border-zinc-800'
+                  }`}>
+                    {registeredExams.length} {registeredExams.length === 1 ? 'Exam' : 'Exams'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPortalDetailTab('progress-card')}
+                  className={`flex items-center justify-between px-4 py-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                    portalDetailTab === 'progress-card'
+                      ? 'bg-emerald-500/15 border-emerald-500 text-white shadow-md'
+                      : 'bg-slate-900/40 border-zinc-850 text-zinc-400 hover:text-white hover:border-zinc-700'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div className={`w-9 h-9 rounded-lg flex items-center justify-center border ${
+                      portalDetailTab === 'progress-card'
+                        ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                        : 'bg-slate-950 text-zinc-400 border-zinc-800'
+                    }`}>
+                      <TrendingUp className="w-4.5 h-4.5 stroke-[2.5]" />
+                    </div>
+                    <div>
+                      <span className="font-heading font-black text-xs uppercase tracking-wider block">
+                        Child Belt Progress Card
+                      </span>
+                      <span className="text-[10.5px] text-zinc-400 font-sans block mt-0.5">
+                        Check Shotokan belt rank track & class progress
+                      </span>
+                    </div>
+                  </div>
+                  <span className={`text-[10px] font-mono font-bold px-2.5 py-1 rounded-md border uppercase ${
+                    portalDetailTab === 'progress-card'
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                      : 'bg-slate-950 text-zinc-400 border-zinc-800'
+                  }`}>
+                    {String(activeStudent.beltLevel || 'White').split(' (')[0]}
+                  </span>
+                </button>
+              </div>
+            )}
 
             {/* NEW EXAMS REGISTRATION FORM COMPONENT (Sleek Accordion) */}
             <AnimatePresence>
@@ -3825,573 +3878,496 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
               </motion.div>
             )}
 
-            {/* AUTOMATED ELIGIBILITY ALERT CARD */}
-            {activeTab === 'progress' && (() => {
-              const { required, nextBelt } = getRequiredClassesForCurrentBelt(activeStudent.beltLevel);
-              const isEligible = attendanceCount >= required;
-              // Find any upcoming exam schedule that matches the student's branch or target belt
-              const nextExam = examSchedules.length > 0 ? examSchedules[0] : null;
-
-              if (attendanceLoading) {
-                return (
-                  <AttendanceSkeleton />
-                );
-              }
-
-              if (isEligible) {
-                const parentText = `Hello Coach Shihan Maruti Jadhav, my child *${activeStudent.fullName}* (Roll ID: *${activeStudent.studentId}*) has successfully completed *${attendanceCount}/${required}* classes and is fully eligible for promotion to *${nextBelt}*! Please find our request for the upcoming belt test slot. Thank you!`;
-                const encodedParentText = encodeURIComponent(parentText);
-                const parentWhatsAppUrl = `https://wa.me/919049688172?text=${encodedParentText}`;
-
-                return (
-                  <motion.div
-                    initial={{ opacity: 0, scale: 0.98, y: 10 }}
-                    animate={{ opacity: 1, scale: 1, y: 0 }}
-                    className="relative bg-gradient-to-br from-yellow-500/10 via-yellow-500/5 to-slate-950 border-2 border-yellow-500 p-6 rounded-2xl shadow-xl overflow-hidden animate-fade-in group text-left"
-                  >
-                    <div className="absolute top-0 right-0 p-5 opacity-10 group-hover:scale-110 pointer-events-none transition-transform">
-                      <GraduationCap className="w-24 h-24 text-yellow-500 animate-pulse" />
+            {/* TAB 2 VIEW: CHILD BELT PROGRESS CARD (Only shown when parent clicks 'Child Belt Progress Card') */}
+            {activeTab === 'progress' && portalDetailTab === 'progress-card' && (
+              <div className="space-y-5 animate-fade-in">
+                {/* HORIZONTAL SCROLLING SHOTOKAN BELT PROGRESS TRACK */}
+                <div className="bg-slate-900/50 border border-zinc-800 p-5 sm:p-6 rounded-2xl space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-3.5">
+                    <div>
+                      <h4 className="font-heading text-sm sm:text-base font-black text-white uppercase tracking-wider flex items-center gap-2">
+                        <TrendingUp className="w-4.5 h-4.5 text-emerald-400 shrink-0" />
+                        Child Belt Progress Card
+                      </h4>
+                      <p className="text-[11px] text-zinc-400 font-sans mt-0.5">
+                        Swipe or scroll horizontally to view your child&apos;s official Shotokan belt rank progression.
+                      </p>
                     </div>
-                    
-                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 relative z-10">
-                      <div className="space-y-2.5 max-w-xl">
-                        <div className="flex items-center space-x-2">
-                          <span className="flex h-2.5 w-2.5 relative">
-                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-yellow-500 opacity-75"></span>
-                            <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-yellow-500"></span>
-                          </span>
-                          <span className="text-[10px] font-heading font-black text-yellow-500 uppercase tracking-widest bg-yellow-500/10 px-2.5 py-1 rounded-md border border-yellow-500/15">
-                            Exam Stage Reached! 🎉
-                          </span>
-                        </div>
-                        
-                        <h4 className="font-title text-xl sm:text-2xl font-black text-white uppercase tracking-tight">
-                          Eligible For Promotion Exam!
-                        </h4>
-                        
-                        <p className="text-zinc-350 text-xs leading-relaxed font-sans">
-                          Awesome work! <strong>{activeStudent.fullName}</strong> has completed <strong>{attendanceCount}</strong> classes of high-intensity training. The required promotion milestone for their rank is <strong>{required}</strong> classes. They are now fully qualified to apply for the <strong>{nextBelt}</strong> test!
-                        </p>
+                    <span className="text-[10.5px] font-mono font-bold text-yellow-400 uppercase tracking-wider bg-yellow-500/10 px-3 py-1.5 rounded-lg border border-yellow-500/30">
+                      CURRENT BELT: {String(activeStudent.beltLevel || 'White Belt').split(' (')[0]}
+                    </span>
+                  </div>
 
-                        {nextExam ? (
-                          <div className="bg-slate-950/80 border border-zinc-850 p-3.5 rounded-xl text-[11px] text-zinc-400 mt-3 font-sans space-y-1">
-                            <div className="text-yellow-500 font-extrabold flex items-center gap-1 uppercase tracking-wider text-[10px]">
-                              <Calendar className="w-3.5 h-3.5" /> Upcoming Scheduled Exam Date:
+                  {/* Clean Horizontal Scrolling Track of Shotokan Belts */}
+                  <div className="flex items-stretch gap-3 overflow-x-auto pb-2 pt-3 snap-x">
+                    {(() => {
+                      const getBeltIdx = (bName: string) => {
+                        if (!bName) return 0;
+                        const clean = String(bName).split('(')[0].toLowerCase().trim();
+                        const idx = BELT_LEVELS.findIndex(b => {
+                          const bClean = b.name.split('(')[0].toLowerCase().trim();
+                          return clean === bClean || clean.includes(bClean) || bClean.includes(clean);
+                        });
+                        return idx !== -1 ? idx : 0;
+                      };
+
+                      let currentBeltIdx = getBeltIdx(activeStudent.beltLevel);
+
+                      if (registeredExams && registeredExams.length > 0) {
+                        registeredExams.forEach(ex => {
+                          if ((ex.isPublished !== false) && (ex.status === 'passed' || ex.status === 'promoted') && ex.targetBelt) {
+                            const exIdx = getBeltIdx(ex.targetBelt);
+                            if (exIdx > currentBeltIdx) {
+                              currentBeltIdx = exIdx;
+                            }
+                          }
+                        });
+                      }
+
+                      return BELT_LEVELS.map((belt, idx) => {
+                        const isCurrent = idx === currentBeltIdx;
+                        const isCompleted = idx < currentBeltIdx;
+                        const isNextTarget = idx === currentBeltIdx + 1;
+
+                        return (
+                          <div
+                            key={idx}
+                            onClick={() => triggerBeltCelebration(belt.name)}
+                            className={`relative min-w-[138px] sm:min-w-[148px] shrink-0 snap-start p-4 rounded-xl border text-center transition-all flex flex-col justify-between items-center cursor-pointer ${
+                              isCurrent
+                                ? 'border-yellow-500 bg-yellow-500/15 shadow-md'
+                                : isCompleted
+                                  ? 'border-emerald-500/50 bg-emerald-950/25'
+                                  : isNextTarget
+                                    ? 'border-blue-500/40 bg-blue-950/15'
+                                    : 'border-zinc-850 bg-slate-950/60 opacity-55'
+                            }`}
+                          >
+                            {isCurrent && (
+                              <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 text-[8.5px] font-heading text-slate-950 uppercase tracking-wider font-black bg-yellow-400 px-2.5 py-0.5 rounded border border-yellow-300 whitespace-nowrap">
+                                CURRENT BELT
+                              </span>
+                            )}
+                            {isCompleted && (
+                              <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 text-[8.5px] font-heading text-emerald-300 uppercase tracking-wider font-black bg-slate-950 px-2.5 py-0.5 rounded border border-emerald-500/50 whitespace-nowrap">
+                                PASSED ✓
+                              </span>
+                            )}
+                            {isNextTarget && (
+                              <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 text-[8.5px] font-heading text-blue-300 uppercase tracking-wider font-black bg-slate-950 px-2.5 py-0.5 rounded border border-blue-500/40 whitespace-nowrap">
+                                NEXT TARGET
+                              </span>
+                            )}
+
+                            <div className="w-full flex-grow flex items-center justify-center min-h-[60px] mt-1">
+                              <KarateBeltGraphic beltName={belt.name} />
                             </div>
-                            <div>
-                              📅 <strong>{nextExam.examDate}</strong> @ <strong>{nextExam.venueDetails || "Lions Main Dojo Gym"}</strong>
-                            </div>
-                            <div className="italic text-zinc-550 mt-1">
-                              Prerequisites: {nextExam.prerequisites || "Full LKCP Dojo Uniform (Gi) and approved belt guards."}
+
+                            <div className="mt-2.5">
+                              <span className={`text-[11px] font-heading font-black block uppercase tracking-wider ${
+                                isCurrent ? 'text-yellow-400' : isCompleted ? 'text-emerald-300' : isNextTarget ? 'text-blue-300' : 'text-zinc-500'
+                              }`}>
+                                {belt.name.split(' (')[0]}
+                              </span>
+                              <span className="text-[9px] font-mono text-zinc-500 block mt-0.5">
+                                Stage {idx + 1} of {BELT_LEVELS.length}
+                              </span>
                             </div>
                           </div>
-                        ) : (
-                          <p className="text-[10px] text-zinc-550 italic mt-2">
-                            The upcoming scheduling test slots are being determined. Standard fees and Gi review instructions will be announced soon.
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="flex flex-col sm:flex-row md:flex-col gap-3 shrink-0 self-stretch md:self-center justify-center md:min-w-[210px]">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveTabState('exam');
-                            setShowExamForm(true);
-                          }}
-                          className="bg-yellow-500 hover:bg-yellow-400 text-slate-950 font-heading font-black text-[10px] uppercase tracking-wider px-5 py-3 rounded-xl transition-all cursor-pointer shadow-md shadow-yellow-500/5 text-center flex items-center justify-center gap-2"
-                        >
-                          <PlusCircle className="w-3.5 h-3.5 text-slate-950" />
-                          <span>Apply For Exam Now</span>
-                        </button>
-
-                        <a
-                          href={parentWhatsAppUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-black text-[10px] uppercase tracking-wider px-5 py-3 rounded-xl transition-all shadow-md text-center flex items-center justify-center gap-2 cursor-pointer no-underline"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5 text-white animate-bounce" />
-                          <span>Send WhatsApp Alert</span>
-                        </a>
-
-                        {'Notification' in window && Notification.permission !== 'granted' && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const permission = await Notification.requestPermission();
-                              if (permission === 'granted') {
-                                new Notification('Lions Karate Club', {
-                                  body: 'Automatic browser-based exam eligibility notification active!'
-                                });
-                              }
-                            }}
-                            className="bg-slate-950 hover:bg-slate-900 border border-zinc-850 text-zinc-400 hover:text-white font-heading font-black text-[9px] uppercase tracking-wider py-2 rounded-xl transition-all text-center flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            <Bell className="w-3 h-3 text-yellow-500 animate-pulse" />
-                            <span>Allow Push Alerts</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </motion.div>
-                );
-              } else {
-                const pct = Math.min(100, Math.floor((attendanceCount / required) * 100));
-                return (
-                  <motion.div
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className="bg-slate-900/10 border border-zinc-900 p-5 rounded-2xl text-left"
-                  >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                      <div className="space-y-1.5 flex-grow">
-                        <span className="text-[9px] font-heading font-black text-yellow-500 bg-yellow-500/5 border border-yellow-500/10 px-2.5 py-1 rounded-md uppercase tracking-widest">
-                          Next Promotion Target Stage 🥋
-                        </span>
-                        <h4 className="font-heading text-xs font-black text-white uppercase tracking-wider mt-1.5">
-                          Belt Promo Training Progress
-                        </h4>
-                        <p className="text-[11px] text-zinc-400 font-sans leading-relaxed">
-                          <strong>{activeStudent.fullName}</strong> is working towards their <strong>{nextBelt}</strong> certification. They have successfully attended <strong>{attendanceCount}</strong> classes out of the required <strong>{required}</strong> sessions to qualify for testing.
-                        </p>
-                      </div>
-
-                      <div className="shrink-0 w-full sm:w-48 text-right self-stretch sm:self-center flex flex-col justify-center">
-                        <div className="flex justify-between items-center text-[10px] mb-1.5">
-                          <span className="text-zinc-500 uppercase tracking-widest font-heading font-black">Progress Status</span>
-                          <span className="font-mono text-white font-bold">{pct}% ({attendanceCount}/{required})</span>
-                        </div>
-                        <div className="w-full bg-slate-950 h-2.5 rounded-full overflow-hidden border border-zinc-900/60">
-                          <div 
-                            className="bg-yellow-500 h-full rounded-full transition-all duration-700" 
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </motion.div>
-                );
-              }
-            })()}
-
-            {/* VISUAL BELT PROGRESS TIMELINE */}
-            {activeTab === 'progress' && (
-              <div className="bg-slate-900/40 border border-zinc-900/80 p-6 sm:p-8 rounded-2xl space-y-6 animate-fade-in">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-900/60 pb-3">
-                <h4 className="font-heading text-sm sm:text-base font-black text-white uppercase tracking-wider flex items-center gap-2">
-                  <TrendingUp className="w-5 h-5 text-yellow-500 shrink-0" />
-                  Karate Belt Progress Path
-                </h4>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => triggerBeltCelebration()}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-yellow-500 to-amber-600 hover:from-yellow-400 hover:to-amber-500 text-slate-950 font-heading font-black text-[11px] uppercase tracking-wider shadow-lg hover:shadow-yellow-500/20 active:scale-95 transition-all cursor-pointer"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 animate-pulse text-slate-950" />
-                    <span>Celebrate Progress 🎉</span>
-                  </button>
-                  <span className="text-[10px] font-mono font-bold text-yellow-500 uppercase tracking-widest bg-yellow-500/5 px-2.5 py-1 rounded border border-yellow-500/20 shadow-sm">
-                    CHILD'S CURRENT BELT: {String(activeStudent.beltLevel || 'White Belt').split(' (')[0]}
-                  </span>
+                        );
+                      });
+                    })()}
+                  </div>
                 </div>
-              </div>
 
-              {/* Responsive interactive timeline grid of Shotokan Belts */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-4">
+                {/* LAZY-LOADED NEXT PROMOTION TRAINING PROGRESS BOX */}
                 {(() => {
-                  const getBeltIdx = (bName: string) => {
-                    if (!bName) return 0;
-                    const clean = String(bName).split('(')[0].toLowerCase().trim();
-                    const idx = BELT_LEVELS.findIndex(b => {
-                      const bClean = b.name.split('(')[0].toLowerCase().trim();
-                      return clean === bClean || clean.includes(bClean) || bClean.includes(clean);
-                    });
-                    return idx !== -1 ? idx : 0;
-                  };
+                  const { required, nextBelt } = getRequiredClassesForCurrentBelt(activeStudent.beltLevel);
+                  const isEligible = attendanceCount >= required;
 
-                  let currentBeltIdx = getBeltIdx(activeStudent.beltLevel);
-
-                  if (registeredExams && registeredExams.length > 0) {
-                    registeredExams.forEach(ex => {
-                      if ((ex.isPublished !== false) && (ex.status === 'passed' || ex.status === 'promoted') && ex.targetBelt) {
-                        const exIdx = getBeltIdx(ex.targetBelt);
-                        if (exIdx > currentBeltIdx) {
-                          currentBeltIdx = exIdx;
-                        }
-                      }
-                    });
+                  if (attendanceLoading) {
+                    return <AttendanceSkeleton />;
                   }
 
-                  return BELT_LEVELS.map((belt, idx) => {
-                    const isCurrent = idx === currentBeltIdx;
-                    const isCompleted = idx < currentBeltIdx;
+                  const pct = Math.min(100, Math.floor((attendanceCount / required) * 100));
 
-                    return (
-                      <motion.div 
-                        key={idx}
-                        whileHover={{ scale: isCurrent ? 1.08 : 1.04 }}
-                        whileTap={{ scale: 0.95 }}
-                        onClick={() => triggerBeltCelebration(belt.name)}
-                        title={`Tap to celebrate ${belt.name.split(' (')[0]} Belt!`}
-                        className={`relative p-3.5 sm:p-4 rounded-xl border text-center transition-all duration-300 flex flex-col justify-between items-center cursor-pointer ${
-                          isCurrent 
-                            ? 'border-yellow-500 bg-yellow-500/15 ring-2 ring-yellow-500/40 shadow-xl shadow-yellow-500/15 scale-105 z-10'
-                            : isCompleted
-                              ? 'border-emerald-500/50 bg-emerald-950/25 shadow-md shadow-emerald-500/5 hover:border-emerald-500/80'
-                              : 'border-zinc-900 bg-zinc-950/40 opacity-45 hover:opacity-80 transition-opacity'
-                        }`}
-                      >
-                        {/* REAL PHYSICAL SHOTOKAN BELT GRAPHIC WITH FABRIC STITCHING & EMBROIDERY */}
-                        <div className="w-full flex-grow flex items-center justify-center min-h-[64px]">
-                          <KarateBeltGraphic beltName={belt.name} />
+                  return (
+                    <div className={`p-5 sm:p-6 rounded-2xl border text-left ${
+                      isEligible
+                        ? 'bg-yellow-500/10 border-yellow-500/50'
+                        : 'bg-slate-900/40 border-zinc-800'
+                    }`}>
+                      <div className="flex flex-col md:flex-row md:items-center justify-between gap-5">
+                        <div className="space-y-1.5 max-w-xl">
+                          <span className={`inline-flex items-center px-2.5 py-0.5 rounded text-[9.5px] font-heading font-black uppercase tracking-widest border ${
+                            isEligible
+                              ? 'bg-yellow-500/20 text-yellow-400 border-yellow-500/40'
+                              : 'bg-slate-950 text-zinc-300 border-zinc-800'
+                          }`}>
+                            {isEligible ? 'Eligible For Next Belt Exam ✓' : 'Next Belt Promotion Training'}
+                          </span>
+                          <h4 className="font-title text-base sm:text-lg font-extrabold text-white uppercase tracking-tight">
+                            Target Rank: {String(nextBelt || 'Next Belt').split(' (')[0]} Belt
+                          </h4>
+                          <p className="text-xs text-zinc-300 font-sans leading-relaxed">
+                            <strong>{activeStudent.fullName}</strong> has attended <strong>{attendanceCount}</strong> out of <strong>{required}</strong> required dojo sessions for the <strong>{String(nextBelt || 'Next Belt').split(' (')[0]}</strong> belt test.
+                          </p>
                         </div>
 
-                        <span className={`text-[10px] font-heading font-black block select-none whitespace-normal leading-tight uppercase tracking-wider mt-2.5 ${
-                          isCurrent ? 'text-yellow-400' : isCompleted ? 'text-emerald-300' : 'text-zinc-500'
-                        }`}>
-                          {belt.name.split(' (')[0]}
-                        </span>
-                        
-                        {isCurrent && (
-                          <motion.span 
-                            animate={{ scale: [1, 1.08, 1] }}
-                            transition={{ repeat: Infinity, duration: 2 }}
-                            className="absolute -top-2.5 left-1/2 -translate-x-1/2 text-[8px] font-heading text-yellow-400 uppercase tracking-widest font-black bg-slate-950 px-2.5 py-0.5 rounded-full border border-yellow-500/60 shadow-lg shadow-yellow-500/20 whitespace-nowrap flex items-center gap-1"
-                          >
-                            <Sparkles className="w-2.5 h-2.5 text-yellow-400" />
-                            ACTIVE
-                          </motion.span>
-                        )}
-
-                        {isCompleted && (
-                          <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 text-[8px] font-heading text-emerald-400 uppercase tracking-widest font-black bg-slate-950 px-2.5 py-0.5 rounded-full border border-emerald-500/50 shadow-md whitespace-nowrap">
-                            PASSED ✓
-                          </span>
-                        )}
-                      </motion.div>
-                    );
-                  });
+                        <div className="shrink-0 w-full md:w-64 bg-slate-950/90 border border-zinc-850 p-4 rounded-xl space-y-2.5">
+                          <div className="flex justify-between items-center text-[10.5px]">
+                            <span className="text-zinc-400 uppercase tracking-wider font-heading font-black">Training Progress</span>
+                            <span className="font-mono text-white font-bold">{pct}% ({attendanceCount}/{required})</span>
+                          </div>
+                          <div className="w-full bg-slate-900 h-2.5 rounded-full overflow-hidden border border-zinc-800">
+                            <div
+                              className={`${isEligible ? 'bg-emerald-500' : 'bg-yellow-500'} h-full rounded-full transition-all duration-500`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          {isEligible && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveTabState('exam');
+                                setShowExamForm(true);
+                              }}
+                              className="w-full bg-yellow-500 hover:bg-yellow-400 text-slate-950 font-heading font-black text-[10px] uppercase tracking-wider py-2 rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5 mt-1"
+                            >
+                              <PlusCircle className="w-3.5 h-3.5 text-slate-950" />
+                              <span>Apply For Belt Exam</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
                 })()}
               </div>
-            </div>
             )}
 
-
-
-            {/* EXAMS & BELT GRADING HISTORICAL TIMELINE REGISTER LOGS */}
-            {activeTab !== 'attendance' && (
+            {/* TAB 1 VIEW (DEFAULT): EXAM RESULT & OFFICIAL MARKSHEET */}
+            {activeTab !== 'attendance' && (activeTab === 'exam' || portalDetailTab === 'result') && (
               <div className="space-y-4 animate-fade-in">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left">
-                <h4 className="font-title text-base font-extrabold text-white uppercase flex items-center gap-2">
-                  <ClipboardList className="w-4.5 h-4.5 text-yellow-500" />
-                  Past Exams & Performance Results
-                </h4>
+                <div className="bg-slate-900/40 border border-zinc-800 p-4 sm:p-5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-left">
+                  <div>
+                    <h4 className="font-title text-base font-extrabold text-white uppercase flex items-center gap-2">
+                      <ClipboardList className="w-4.5 h-4.5 text-yellow-500" />
+                      Student Exam Result & Official Marksheet
+                    </h4>
+                    <p className="text-[11px] text-zinc-400 font-sans mt-0.5">
+                      Official 7-discipline grading evaluation, promotion status, and downloadable certificate for {activeStudent.fullName}.
+                    </p>
+                  </div>
 
-                {registeredExams.length > 0 && (
-                  <div className="flex items-center gap-2">
-                    <span className="text-[11px] text-zinc-400 font-sans shrink-0 flex items-center gap-1">
-                      <Calendar className="w-3.5 h-3.5 text-yellow-500" />
-                      Filter Exam Date:
-                    </span>
-                    <select
-                      value={selectedExamDateFilter}
-                      onChange={(e) => setSelectedExamDateFilter(e.target.value)}
-                      className="bg-slate-950 border border-zinc-800 text-zinc-200 text-xs px-3 py-1.5 rounded-lg focus:outline-none focus:border-yellow-500 cursor-pointer font-sans"
-                    >
-                      <option value="all">All Exam Dates</option>
+                  {registeredExams.length > 0 && (
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedExamDateFilter('all')}
+                        className={`px-3 py-1.5 rounded-lg text-[10.5px] font-heading font-black uppercase tracking-wider border shrink-0 transition-all cursor-pointer ${
+                          selectedExamDateFilter === 'all'
+                            ? 'bg-yellow-500 text-slate-950 border-yellow-400'
+                            : 'bg-slate-950 text-zinc-400 border-zinc-800 hover:text-white'
+                        }`}
+                      >
+                        All Dates ({registeredExams.length})
+                      </button>
                       {availableExamDates.map((d) => (
-                        <option key={d} value={d}>
-                          {d}
-                        </option>
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => setSelectedExamDateFilter(d)}
+                          className={`px-3 py-1.5 rounded-lg text-[10.5px] font-mono font-bold border shrink-0 transition-all cursor-pointer ${
+                            selectedExamDateFilter === d
+                              ? 'bg-yellow-500 text-slate-950 border-yellow-400'
+                              : 'bg-slate-950 text-zinc-300 border-zinc-800 hover:text-white'
+                          }`}
+                        >
+                          📅 {d}
+                        </button>
                       ))}
-                    </select>
+                    </div>
+                  )}
+                </div>
+
+                {examsLoading && (
+                  <ExamsHistoricalSkeleton />
+                )}
+
+                {!examsLoading && registeredExams.length === 0 && (
+                  <div className="py-12 text-center text-zinc-400 bg-slate-900/30 border border-zinc-850 rounded-2xl p-6">
+                    <ClipboardList className="w-8 h-8 mx-auto mb-2.5 text-zinc-600" />
+                    <h5 className="font-heading font-bold text-xs uppercase text-zinc-300 tracking-wider">No exam records found yet</h5>
+                    <p className="text-[11px] text-zinc-500 mt-1 max-w-sm mx-auto">
+                      Once your child registers and completes their belt exam with Sensei, their official marksheet and downloadable certificate will appear right here.
+                    </p>
+                  </div>
+                )}
+
+                {!examsLoading && registeredExams.length > 0 && displayedExams.length === 0 && (
+                  <div className="py-10 text-center text-zinc-400 bg-slate-900/30 border border-zinc-850 rounded-2xl p-6 space-y-3">
+                    <Calendar className="w-8 h-8 mx-auto text-yellow-500/60" />
+                    <h5 className="font-heading font-bold text-xs uppercase text-zinc-300 tracking-wider">
+                      No result found for exam date: {selectedExamDateFilter}
+                    </h5>
+                    <button
+                      onClick={() => setSelectedExamDateFilter('all')}
+                      className="bg-yellow-500/10 hover:bg-yellow-500/20 text-yellow-500 border border-yellow-500/30 text-xs font-bold px-4 py-2 rounded-lg transition-all cursor-pointer"
+                    >
+                      Show All Exam Dates
+                    </button>
+                  </div>
+                )}
+
+                {!examsLoading && displayedExams.length > 0 && (
+                  <div className="grid grid-cols-1 gap-5">
+                    {displayedExams.map((exam) => {
+                      const isGraded = exam.status === 'passed' || exam.status === 'failed' || checkExamPassed(exam);
+                      const isResultPublished = isGraded && exam.isPublished !== false;
+                      const isPassed = checkExamPassed(exam);
+                      const isFailed = exam.status === 'failed';
+                      const gradeVal = getEffectiveGrade(exam);
+
+                      const progressSteps = [
+                        {
+                          label: '1. Registered',
+                          sub: exam.status === 'approved' || isGraded ? 'Slot Confirmed' : 'Application Received',
+                          done: true
+                        },
+                        {
+                          label: '2. Gate Check-In',
+                          sub: exam.checkedIn ? `Present (${exam.checkInTime || 'Checked-In'})` : 'Exam Day Check-In',
+                          done: Boolean(exam.checkedIn) || isResultPublished
+                        },
+                        {
+                          label: '3. Mat Grading',
+                          sub: isGraded ? '7 Disciplines Scored' : 'Examiner Evaluation',
+                          done: isGraded
+                        },
+                        {
+                          label: '4. Result Published',
+                          sub: isResultPublished ? (isPassed ? `Passed (${gradeVal})` : 'Published') : 'Official Certificate',
+                          done: isResultPublished
+                        }
+                      ];
+
+                      return (
+                        <div 
+                          key={exam.id}
+                          className="bg-slate-900/50 border border-zinc-800 p-4 sm:p-6 rounded-2xl relative overflow-hidden shadow-xl text-left space-y-4 hover:border-zinc-700 transition-colors w-full max-w-full min-w-0"
+                        >
+                          {/* Card Top Header: Exam Belt Title + Date + Grade/Status Badges */}
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-zinc-800/80">
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-title font-black text-yellow-500 uppercase tracking-wider">
+                                  {String(exam.targetBelt || 'Shotokan').split(' (')[0]} BELT EXAM {isResultPublished ? 'RESULT' : 'REGISTRATION'}
+                                </span>
+                                <span className="text-[10px] font-mono text-zinc-400">
+                                  • Exam Date: {exam.examDate || formatDate(exam.createdAt)}
+                                </span>
+                                {exam.checkedIn && (
+                                  <span className="text-[10px] font-mono font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded">
+                                    ✓ Exam Hall Present ({exam.checkInTime || 'Checked-In'})
+                                  </span>
+                                )}
+                              </div>
+                              <h4 className="text-sm sm:text-base font-extrabold text-white mt-1">
+                                {activeStudent?.fullName || exam.studentName} <span className="text-zinc-400 font-mono text-xs">({activeStudent?.studentId || exam.studentId})</span>
+                              </h4>
+                              <p className="text-[11px] font-mono text-zinc-400 mt-0.5">
+                                Previous Belt: <span className="text-zinc-200">{String(exam.currentBelt || 'White Belt').split(' (')[0]}</span> → Exam For: <strong className="text-emerald-400">{String(exam.targetBelt || 'Yellow').split(' (')[0]}</strong>
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              {isResultPublished && (
+                                <span className="text-[10.5px] font-mono text-zinc-200 bg-slate-950 px-3 py-1.5 rounded-lg border border-zinc-800 font-bold">
+                                  OVERALL GRADE: <strong className="text-yellow-400 font-extrabold">{gradeVal}</strong>
+                                </span>
+                              )}
+                              {!isResultPublished ? (
+                                <span className="text-[10.5px] font-heading font-black uppercase text-amber-400 bg-amber-500/10 px-3 py-1.5 rounded-lg border border-amber-500/30">
+                                  {isGraded ? 'Result Preparing (Draft)' : exam.status === 'approved' ? 'Slot Approved · Result Pending' : 'Registration Pending'}
+                                </span>
+                              ) : isPassed ? (
+                                <span className="text-[10.5px] font-heading font-black uppercase text-emerald-400 bg-emerald-500/10 px-3 py-1.5 rounded-lg border border-emerald-500/30">
+                                  PASSED · {String(exam.targetBelt || 'Shotokan').split(' (')[0]} AWARDED 🎉
+                                </span>
+                              ) : isFailed ? (
+                                <span className="text-[10.5px] font-heading font-black uppercase text-red-400 bg-red-500/10 px-3 py-1.5 rounded-lg border border-red-500/30">
+                                  REQUIRES RE-EVALUATION / RE-TEST
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+
+                          {/* 4-Step Visual Exam Lifecycle Tracker */}
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-950/70 p-2.5 rounded-xl border border-zinc-900">
+                            {progressSteps.map((step, sIdx) => (
+                              <div
+                                key={sIdx}
+                                className={`p-2 rounded-lg border text-left ${
+                                  step.done
+                                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                                    : 'bg-slate-900/50 border-zinc-850 text-zinc-500'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[10px] font-heading font-black uppercase tracking-wider">
+                                    {step.label}
+                                  </span>
+                                  <span className="text-[10px] font-mono font-bold">
+                                    {step.done ? '✓' : '•'}
+                                  </span>
+                                </div>
+                                <span className="text-[9.5px] font-mono block mt-0.5 truncate opacity-90">
+                                  {step.sub}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* Connected Student & Exam Info Metadata Grid */}
+                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 text-xs font-sans bg-slate-950/70 p-3.5 rounded-xl border border-zinc-900">
+                            <div>
+                              <span className="text-zinc-500 text-[10px] uppercase font-mono block">Karate Coach</span>
+                              <strong className="text-zinc-200 font-bold block mt-0.5 truncate">{exam.coachName || "Sensei Maruti Jadhav"}</strong>
+                            </div>
+                            <div>
+                              <span className="text-zinc-500 text-[10px] uppercase font-mono block">Dojo Branch</span>
+                              <strong className="text-zinc-200 font-bold block mt-0.5 truncate">{exam.branch || activeStudent?.branch || "Manajinager Branch"}</strong>
+                            </div>
+                            <div>
+                              <span className="text-zinc-500 text-[10px] uppercase font-mono block">School Name</span>
+                              <strong className="text-zinc-200 font-bold block mt-0.5 truncate">{exam.schoolName || activeStudent?.schoolName || "LKCP Dojo"}</strong>
+                            </div>
+                            <div>
+                              <span className="text-zinc-500 text-[10px] uppercase font-mono block">Exam Fees</span>
+                              <strong className={`font-bold block mt-0.5 ${exam.feesStatus === 'Paid' ? 'text-emerald-400' : 'text-yellow-500'}`}>
+                                {exam.feesStatus === 'Paid' ? 'Paid ✅' : 'Unpaid (Pay at Center)'}
+                              </strong>
+                            </div>
+                            <div className="col-span-2 sm:col-span-1">
+                              <span className="text-zinc-500 text-[10px] uppercase font-mono block">Exam Date & Venue</span>
+                              <strong className="text-zinc-200 font-bold block mt-0.5 truncate">{exam.examDate || formatDate(exam.createdAt)}</strong>
+                            </div>
+                          </div>
+
+                          {/* Official 7-Discipline Physical Evaluation Marksheet */}
+                          {isResultPublished && (
+                            <div className="bg-slate-950 p-3.5 border border-zinc-800 rounded-xl space-y-2">
+                              <span className="text-[9px] font-heading font-black text-yellow-500 uppercase tracking-widest block">
+                                OFFICIAL 7-DISCIPLINE PHYSICAL EVALUATION
+                              </span>
+                              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+                                {[
+                                  { label: 'RUN', key: 'run' },
+                                  { label: 'JUMP', key: 'jump' },
+                                  { label: 'SIT-UPS', key: 'sidesitups' },
+                                  { label: 'KICKS', key: 'kicks' },
+                                  { label: 'STAMINA', key: 'conditionChecking' },
+                                  { label: 'KATA', key: 'kata' },
+                                  { label: 'KUMITE', key: 'kumite' }
+                                ].map(disc => {
+                                  const dGrades = getEffectiveDisciplinesGrades(exam);
+                                  const val = (dGrades as any)[disc.key] || 'A';
+                                  return (
+                                    <div key={disc.key} className="bg-slate-900 px-2.5 py-1.5 rounded border border-zinc-800 text-center">
+                                      <span className="text-[8px] font-mono text-zinc-400 block">{disc.label}</span>
+                                      <span className="text-xs font-heading font-black text-yellow-400 block mt-0.5">{val}</span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Coach Feedback & Remarks */}
+                          {isResultPublished && (
+                            <div className="bg-slate-950/60 p-3 border border-zinc-900 rounded-xl text-xs">
+                              <span className="text-[8.5px] font-heading font-black text-amber-400 uppercase tracking-widest block mb-0.5">
+                                💬 SENSEI EVALUATION & REMARKS
+                              </span>
+                              <p className="text-zinc-300 italic text-[11px]">
+                                &ldquo;{exam.remarks || (isPassed ? "Outstanding spirit, discipline, and technical execution shown during the Karate Belt Examination!" : "Continue dedicated dojo practice and re-attempt your grading assessment with Sensei.")}&rdquo;
+                              </p>
+                            </div>
+                          )}
+
+                          {/* Bottom Action Bar: Certificate, Downloads, Fanfare & WhatsApp Share */}
+                          {isResultPublished && isPassed && (
+                            <div className="pt-2 flex flex-wrap items-center gap-2 border-t border-zinc-800/80">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedCert(exam)}
+                                className="bg-gradient-to-r from-yellow-500 to-amber-500 hover:from-yellow-400 hover:to-amber-400 text-slate-950 font-heading font-black text-xs uppercase tracking-wider px-4 py-2.5 rounded-xl transition-all cursor-pointer shadow-md shadow-yellow-500/10 flex items-center space-x-1.5"
+                              >
+                                <Award className="w-4 h-4 text-slate-950 stroke-[2.5]" />
+                                <span>Get Official Certificate</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedCert(exam);
+                                  setTimeout(() => {
+                                    handleDownloadCertificatePDF(exam);
+                                  }, 300);
+                                }}
+                                className="bg-amber-600/20 hover:bg-amber-600 text-amber-300 hover:text-white border border-amber-500/30 px-3.5 py-2.5 rounded-xl text-xs font-heading font-black uppercase tracking-wider transition-all flex items-center space-x-1.5 cursor-pointer"
+                              >
+                                <Download className="w-4 h-4 text-amber-400" />
+                                <span>Download PDF</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  try {
+                                    const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+                                    const now = audioCtx.currentTime;
+                                    [523.25, 659.25, 783.99, 1046.50].forEach((freq, idx) => {
+                                      const osc = audioCtx.createOscillator();
+                                      const gain = audioCtx.createGain();
+                                      osc.type = 'triangle';
+                                      osc.frequency.setValueAtTime(freq, now + idx * 0.12);
+                                      gain.gain.setValueAtTime(0.3, now + idx * 0.12);
+                                      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.12 + 0.6);
+                                      osc.connect(gain);
+                                      gain.connect(audioCtx.destination);
+                                      osc.start(now + idx * 0.12);
+                                      osc.stop(now + idx * 0.12 + 0.6);
+                                    });
+                                  } catch (e) {
+                                    console.log("Audio fanfare play:", e);
+                                  }
+                                }}
+                                className="bg-slate-950 hover:bg-slate-900 text-amber-400 border border-amber-500/20 px-3.5 py-2.5 rounded-xl text-xs font-heading font-black uppercase tracking-wider transition-all flex items-center space-x-1.5 cursor-pointer"
+                              >
+                                <span>🔊 Play Fanfare</span>
+                              </button>
+
+                              <a
+                                href={`https://wa.me/?text=${encodeURIComponent(
+                                  `🎉 Proud Parent Moment! My child ${activeStudent?.fullName || exam.studentName} passed the Karate Belt Exam at Lions Karate Club Pune and earned the ${exam.targetBelt} Belt! 🥋🏆`
+                                )}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/30 px-3.5 py-2.5 rounded-xl text-xs font-heading font-black uppercase tracking-wider transition-all flex items-center space-x-1.5 cursor-pointer sm:ml-auto"
+                              >
+                                <MessageCircle className="w-4 h-4 text-emerald-400" />
+                                <span>Share on WhatsApp</span>
+                              </a>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
-
-              {examsLoading && (
-                <ExamsHistoricalSkeleton />
-              )}
-
-              {!examsLoading && registeredExams.length === 0 && (
-                <div className="py-12 text-center text-zinc-550 bg-slate-900/10 border border-zinc-900 rounded-2xl p-6">
-                  <ClipboardList className="w-8 h-8 mx-auto mb-2.5 text-zinc-750" />
-                  <h5 className="font-heading font-bold text-xs uppercase text-zinc-450 tracking-wider">No previous exam records found</h5>
-                  <p className="text-[10px] text-zinc-650 mt-1 max-w-sm mx-auto">
-                    Once your child registers and attends their first belt exam with the Coach, their grades, marks, and certificates will appear here.
-                  </p>
-                </div>
-              )}
-
-              {!examsLoading && registeredExams.length > 0 && displayedExams.length === 0 && (
-                <div className="py-10 text-center text-zinc-550 bg-slate-900/10 border border-zinc-900 rounded-2xl p-6 space-y-3">
-                  <Calendar className="w-8 h-8 mx-auto text-yellow-500/60" />
-                  <h5 className="font-heading font-bold text-xs uppercase text-zinc-350 tracking-wider">
-                    No result found for exam date: {selectedExamDateFilter}
-                  </h5>
-                  <p className="text-[10.5px] text-zinc-500 max-w-sm mx-auto">
-                    Please select "All Exam Dates" in the date dropdown above to view all performance records for your child.
-                  </p>
-                  <button
-                    onClick={() => setSelectedExamDateFilter('all')}
-                    className="bg-yellow-500/10 hover:bg-yellow-500/20 text-yellow-500 border border-yellow-500/30 text-xs font-bold px-4 py-2 rounded-lg transition-all cursor-pointer"
-                  >
-                    Show All Exam Dates
-                  </button>
-                </div>
-              )}
-
-              {!examsLoading && displayedExams.length > 0 && (
-                <div className="grid grid-cols-1 gap-5">
-                  {displayedExams.map((exam) => {
-                    const isGraded = exam.status === 'passed' || exam.status === 'failed' || checkExamPassed(exam);
-                    const isResultPublished = isGraded && exam.isPublished !== false;
-                    const isPassed = checkExamPassed(exam);
-                    const isFailed = exam.status === 'failed';
-                    const isLockedAfterOneView = false;
-                    const gradeVal = getEffectiveGrade(exam);
-
-                    if (isLockedAfterOneView) {
-                      return null;
-                    }
-
-                    const progressSteps = [
-                      {
-                        label: '1. Registered',
-                        sub: exam.status === 'approved' || isGraded ? 'Slot Confirmed' : 'Application Received',
-                        done: true
-                      },
-                      {
-                        label: '2. Gate Check-In',
-                        sub: exam.checkedIn ? `Present (${exam.checkInTime || 'Checked-In'})` : 'Exam Day Check-In',
-                        done: Boolean(exam.checkedIn) || isResultPublished
-                      },
-                      {
-                        label: '3. Mat Grading',
-                        sub: isGraded ? '7 Disciplines Scored' : 'Examiner Evaluation',
-                        done: isGraded
-                      },
-                      {
-                        label: '4. Result Published',
-                        sub: isResultPublished ? (isPassed ? `Passed (${gradeVal})` : 'Published') : 'Official Certificate',
-                        done: isResultPublished
-                      }
-                    ];
-
-                    return (
-                      <div 
-                        key={exam.id}
-                        className="bg-slate-900/40 border border-zinc-850 p-4 sm:p-6 rounded-2xl relative overflow-hidden shadow-xl text-left space-y-4 hover:border-zinc-750 transition-colors w-full max-w-full min-w-0"
-                      >
-                        {/* Card Top Header: Exam Belt Title + Date + Grade/Status Badges */}
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-zinc-800/80">
-                          <div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-xs font-title font-black text-yellow-500 uppercase tracking-wider">
-                                {String(exam.targetBelt || 'Shotokan').split(' (')[0]} BELT EXAM {isResultPublished ? 'RESULT' : 'REGISTRATION'}
-                              </span>
-                              <span className="text-[10px] font-mono text-zinc-500">
-                                Applied On: {formatDate(exam.createdAt)}
-                              </span>
-                              {exam.checkedIn && (
-                                <span className="text-[10px] font-mono font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded">
-                                  ✓ Exam Hall Present ({exam.checkInTime || 'Checked-In'})
-                                </span>
-                              )}
-                            </div>
-                            <h4 className="text-sm sm:text-base font-extrabold text-white mt-1">
-                              {activeStudent?.fullName || exam.studentName} <span className="text-zinc-500 font-mono text-xs">({activeStudent?.studentId || exam.studentId})</span>
-                            </h4>
-                            <p className="text-[11px] font-mono text-zinc-400 mt-0.5">
-                              Previous Belt: <span className="text-zinc-200">{String(exam.currentBelt || 'White Belt').split(' (')[0]}</span> → Exam For: <strong className="text-emerald-400">{String(exam.targetBelt || 'Yellow').split(' (')[0]}</strong>
-                            </p>
-                          </div>
-
-                          <div className="flex items-center space-x-2 shrink-0">
-                            {isResultPublished && (
-                              <span className="text-[10.5px] font-mono text-zinc-300 bg-slate-950 px-3 py-1 rounded-lg border border-zinc-800 font-bold">
-                                GRADE: <strong className="text-yellow-400 font-extrabold">{gradeVal}</strong>
-                              </span>
-                            )}
-                            {!isResultPublished ? (
-                              <span className="text-[10.5px] font-heading font-black uppercase text-amber-400 bg-amber-500/10 px-3 py-1 rounded-lg border border-amber-500/30">
-                                {isGraded ? 'Result Preparing (Draft)' : exam.status === 'approved' ? 'Slot Approved · Result Pending' : 'Registration Pending'}
-                              </span>
-                            ) : isPassed ? (
-                              <span className="text-[10.5px] font-heading font-black uppercase text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-lg border border-emerald-500/30">
-                                PASSED - {String(exam.targetBelt || 'Shotokan').split(' (')[0]} AWARDED 🎉
-                              </span>
-                            ) : isFailed ? (
-                              <span className="text-[10.5px] font-heading font-black uppercase text-red-400 bg-red-500/10 px-3 py-1 rounded-lg border border-red-500/30">
-                                REQUIRES RE-EVALUATION / RE-TEST
-                              </span>
-                            ) : null}
-                          </div>
-                        </div>
-
-                        {/* 4-Step Visual Exam Lifecycle Tracker */}
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-950/70 p-2.5 rounded-xl border border-zinc-900">
-                          {progressSteps.map((step, sIdx) => (
-                            <div
-                              key={sIdx}
-                              className={`p-2 rounded-lg border text-left ${
-                                step.done
-                                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                                  : 'bg-slate-900/50 border-zinc-850 text-zinc-500'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between">
-                                <span className="text-[10px] font-heading font-black uppercase tracking-wider">
-                                  {step.label}
-                                </span>
-                                <span className="text-[10px] font-mono font-bold">
-                                  {step.done ? '✓' : '•'}
-                                </span>
-                              </div>
-                              <span className="text-[9.5px] font-mono block mt-0.5 truncate opacity-90">
-                                {step.sub}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-
-                        {/* Exam Info Metadata Grid */}
-                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 text-xs font-sans bg-slate-950/60 p-3.5 rounded-xl border border-zinc-900">
-                          <div>
-                            <span className="text-zinc-500 text-[10px] uppercase font-mono block">Karate Coach</span>
-                            <strong className="text-zinc-200 font-bold block mt-0.5">{exam.coachName || "Sensei Maruti Jadhav"}</strong>
-                          </div>
-                          <div>
-                            <span className="text-zinc-500 text-[10px] uppercase font-mono block">Dojo Branch</span>
-                            <strong className="text-zinc-200 font-bold block mt-0.5">{exam.branch || "Manajinager Branch"}</strong>
-                          </div>
-                          <div>
-                            <span className="text-zinc-500 text-[10px] uppercase font-mono block">Exam Fees</span>
-                            <strong className={`font-bold block mt-0.5 ${exam.feesStatus === 'Paid' ? 'text-emerald-400' : 'text-yellow-500'}`}>
-                              {exam.feesStatus === 'Paid' ? 'Paid ✅' : 'Unpaid (Pay at Center)'}
-                            </strong>
-                          </div>
-                          <div>
-                            <span className="text-zinc-500 text-[10px] uppercase font-mono block">Exam Date & Venue</span>
-                            <strong className="text-zinc-200 font-bold block mt-0.5">{exam.examDate || "Evaluated in Class"}</strong>
-                          </div>
-                        </div>
-
-                        {/* Official 7-Discipline Physical Evaluation Marksheet */}
-                        {isResultPublished && (
-                          <div className="bg-slate-950 p-3.5 border border-zinc-800 rounded-xl space-y-2">
-                            <span className="text-[9px] font-heading font-black text-yellow-500 uppercase tracking-widest block">
-                              OFFICIAL 7-DISCIPLINE PHYSICAL EVALUATION
-                            </span>
-                            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
-                              {[
-                                { label: 'RUN', key: 'run' },
-                                { label: 'JUMP', key: 'jump' },
-                                { label: 'SIT-UPS', key: 'sidesitups' },
-                                { label: 'KICKS', key: 'kicks' },
-                                { label: 'STAMINA', key: 'conditionChecking' },
-                                { label: 'KATA', key: 'kata' },
-                                { label: 'KUMITE', key: 'kumite' }
-                              ].map(disc => {
-                                const dGrades = getEffectiveDisciplinesGrades(exam);
-                                const val = (dGrades as any)[disc.key] || 'A';
-                                return (
-                                  <div key={disc.key} className="bg-slate-900 px-2.5 py-1.5 rounded border border-zinc-800 text-center">
-                                    <span className="text-[8px] font-mono text-zinc-400 block">{disc.label}</span>
-                                    <span className="text-xs font-heading font-black text-yellow-400 block mt-0.5">{val}</span>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Coach Feedback & Remarks */}
-                        {isResultPublished && (
-                          <div className="bg-slate-950/60 p-3 border border-zinc-900 rounded-xl text-xs">
-                            <span className="text-[8.5px] font-heading font-black text-amber-400 uppercase tracking-widest block mb-0.5">
-                              💬 SENSEI EVALUATION & REMARKS
-                            </span>
-                            <p className="text-zinc-300 italic text-[11px]">
-                              "{exam.remarks || (isPassed ? "Outstanding spirit, discipline, and technical execution shown during the Karate Belt Examination!" : "Continue dedicated dojo practice and re-attempt your grading assessment with Sensei.")}"
-                            </p>
-                          </div>
-                        )}
-
-                        {/* Bottom Action Bar: Certificate, Downloads, Fanfare & WhatsApp Share */}
-                        {isResultPublished && isPassed && (
-                          <div className="pt-2 flex flex-wrap items-center gap-2 border-t border-zinc-800/80">
-                            <button
-                              type="button"
-                              onClick={() => setSelectedCert(exam)}
-                              className="bg-gradient-to-r from-yellow-500 to-amber-500 hover:from-yellow-400 hover:to-amber-400 text-slate-950 font-heading font-black text-xs uppercase tracking-wider px-4 py-2.5 rounded-xl transition-all cursor-pointer shadow-md shadow-yellow-500/10 flex items-center space-x-1.5"
-                            >
-                              <Award className="w-4 h-4 text-slate-950 stroke-[2.5]" />
-                              <span>Get Official Certificate</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedCert(exam);
-                                setTimeout(() => {
-                                  handleDownloadCertificatePDF(exam);
-                                }, 300);
-                              }}
-                              className="bg-amber-600/20 hover:bg-amber-600 text-amber-300 hover:text-white border border-amber-500/30 px-3.5 py-2.5 rounded-xl text-xs font-heading font-black uppercase tracking-wider transition-all flex items-center space-x-1.5 cursor-pointer"
-                            >
-                              <Download className="w-4 h-4 text-amber-400" />
-                              <span>Download PDF</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                try {
-                                  const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-                                  const now = audioCtx.currentTime;
-                                  [523.25, 659.25, 783.99, 1046.50].forEach((freq, idx) => {
-                                    const osc = audioCtx.createOscillator();
-                                    const gain = audioCtx.createGain();
-                                    osc.type = 'triangle';
-                                    osc.frequency.setValueAtTime(freq, now + idx * 0.12);
-                                    gain.gain.setValueAtTime(0.3, now + idx * 0.12);
-                                    gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.12 + 0.6);
-                                    osc.connect(gain);
-                                    gain.connect(audioCtx.destination);
-                                    osc.start(now + idx * 0.12);
-                                    osc.stop(now + idx * 0.12 + 0.6);
-                                  });
-                                } catch (e) {
-                                  console.log("Audio fanfare play:", e);
-                                }
-                              }}
-                              className="bg-slate-950 hover:bg-slate-900 text-amber-400 border border-amber-500/20 px-3.5 py-2.5 rounded-xl text-xs font-heading font-black uppercase tracking-wider transition-all flex items-center space-x-1.5 cursor-pointer"
-                            >
-                              <span>🔊 Play Fanfare</span>
-                            </button>
-
-                            <a
-                              href={`https://wa.me/?text=${encodeURIComponent(
-                                `🎉 Proud Parent Moment! My child ${activeStudent?.fullName || exam.studentName} passed the Karate Belt Exam at Lions Karate Club Pune and earned the ${exam.targetBelt} Belt! 🥋🏆`
-                              )}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/30 px-3.5 py-2.5 rounded-xl text-xs font-heading font-black uppercase tracking-wider transition-all flex items-center space-x-1.5 cursor-pointer sm:ml-auto"
-                            >
-                              <MessageCircle className="w-4 h-4 text-emerald-400" />
-                              <span>Share on WhatsApp</span>
-                            </a>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
             )}
 
             {/* DIRECT COACH CONTACT */}
