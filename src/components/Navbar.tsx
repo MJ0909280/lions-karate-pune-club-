@@ -35,24 +35,39 @@ export default function Navbar({ currentView, studentPortalTab, onNavigate }: Na
 
   const scrollToExplorerSection = (hash: string) => {
     setIsOpen(false);
-    const sameHash = window.location.hash === hash;
-    window.location.hash = hash;
+    const cleanHash = hash.startsWith('#') ? hash : `#${hash}`;
+    const targetId = cleanHash.replace(/^#/, '');
     if (currentView !== 'home') {
+      if (window.location.pathname !== '/') {
+        window.history.pushState({}, '', `/${cleanHash}`);
+      } else {
+        window.location.hash = cleanHash;
+      }
       onNavigate('home');
-    } else if (sameHash) {
-      document.getElementById('experience-center')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      setTimeout(() => {
+        document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 120);
+    } else {
+      window.location.hash = cleanHash;
+      document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   };
 
   const scrollToHomeAnchor = (elementId: string) => {
     setIsOpen(false);
-    window.location.hash = elementId;
+    const cleanHash = `#${elementId}`;
     if (currentView !== 'home') {
+      if (window.location.pathname !== '/') {
+        window.history.pushState({}, '', `/${cleanHash}`);
+      } else {
+        window.location.hash = cleanHash;
+      }
       onNavigate('home');
       setTimeout(() => {
         document.getElementById(elementId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 120);
     } else {
+      window.location.hash = cleanHash;
       document.getElementById(elementId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   };

@@ -100,7 +100,7 @@ export const BATCH_TIMINGS: BatchInfo[] = [
     timing: '05:00 PM - 06:00 PM / 06:00 PM - 07:00 PM / 07:00 PM - 08:00 PM',
     days: '6 Days a week (Mon - Sat)',
     focus: 'Coordination, Discipline, Focus & Fun Karate Basics built for young champions starting from Age 4',
-    price: '$80/month'
+    price: 'Free Trial Included · Monthly Fee on Enquiry'
   },
   {
     id: 'young-warriors5-14',
@@ -109,7 +109,7 @@ export const BATCH_TIMINGS: BatchInfo[] = [
     timing: '05:00 PM - 06:00 PM / 06:00 PM - 07:00 PM / 07:00 PM - 08:00 PM',
     days: '6 Days a week (Mon - Sat)',
     focus: 'Self-Defense drills, Kata, Sparring (Kumite) & Strength. Multi-slot evening options.',
-    price: '$95/month'
+    price: 'Free Trial Included · Monthly Fee on Enquiry'
   },
   {
     id: 'elite-dojo-15-plus',
@@ -118,7 +118,7 @@ export const BATCH_TIMINGS: BatchInfo[] = [
     timing: '05:00 PM - 06:00 PM / 06:00 PM - 07:00 PM / 07:00 PM - 08:00 PM',
     days: '6 Days a week (Mon - Sat)',
     focus: 'Advanced Kata, Defensive Combat, Olympic Sparring & Mastery. Multi-slot evening options.',
-    price: '$110/month'
+    price: 'Free Trial Included · Monthly Fee on Enquiry'
   },
   {
     id: 'online-mentor',
@@ -127,7 +127,7 @@ export const BATCH_TIMINGS: BatchInfo[] = [
     timing: 'Custom Morning & Evening Slots',
     days: 'Choose or Drop Text for Custom Slots',
     focus: 'Dedicated 1-on-1 private coaching, adult self-defense, and flexible virtual Shotokan belt promotions.',
-    price: '$120/month'
+    price: 'Flexible Plans · Trial Available'
   }
 ];
 
@@ -524,6 +524,73 @@ export const DEFAULT_DOJO_VIDEOS: DojoVideo[] = [
     displayOrder: 3,
     createdAt: 1764305000002,
     updatedAt: 1764305000002
+  }
+];
+
+export interface ParentReview {
+  id: string;
+  authorName: string;
+  studentContext: string;
+  branchArea: string;
+  rating: number;
+  reviewText: string;
+  isPublished: boolean;
+  isFeatured: boolean;
+  displayOrder?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export const PARENT_REVIEWS_UPDATED_EVENT = 'lkcp:reviews-updated';
+
+export function notifyParentReviewsUpdated() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(PARENT_REVIEWS_UPDATED_EVENT));
+  }
+}
+
+export const DEFAULT_PARENT_REVIEWS: ParentReview[] = [
+  {
+    id: 'review-rajesh-kulkarni',
+    authorName: 'Rajesh Kulkarni',
+    studentContext: 'Parent of Aarav (Age 9, Orange Belt)',
+    branchArea: 'Manaji Nagar HQ, Narhe',
+    rating: 5,
+    reviewText:
+      'The discipline Aarav learned here is remarkable. His focus at school improved noticeably, and he carries himself with genuine respect.',
+    isPublished: true,
+    isFeatured: true,
+    displayOrder: 1,
+    createdAt: 1764310000000,
+    updatedAt: 1764310000000
+  },
+  {
+    id: 'review-priya-sharma',
+    authorName: 'Priya Sharma',
+    studentContext: 'Parent of Ananya (Age 7, Yellow Belt)',
+    branchArea: 'Dhayari & Narhe',
+    rating: 5,
+    reviewText:
+      'Coaches are supportive yet structured. Within months, Ananya built real self-defense awareness, stronger fitness, and lasting confidence.',
+    isPublished: true,
+    isFeatured: true,
+    displayOrder: 2,
+    createdAt: 1764310000001,
+    updatedAt: 1764310000001
+  },
+  {
+    id: 'review-amit-deshmukh',
+    authorName: 'Amit Deshmukh',
+    studentContext: 'Parent of Kabir (Age 11, Green Belt)',
+    branchArea: 'Bhumkar Bridge & Jambulwadi',
+    rating: 5,
+    reviewText:
+      'My son Kabir channels his energy productively now and won a gold medal in regional Kumite. Truly the best karate dojo in Narhe Pune.',
+    isPublished: true,
+    isFeatured: false,
+    displayOrder: 3,
+    createdAt: 1764310000002,
+    updatedAt: 1764310000002
   }
 ];
 

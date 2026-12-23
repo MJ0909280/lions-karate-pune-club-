@@ -1,7 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Phone, Mail, Clock, ChevronDown, Send, CheckCircle2, MessageCircle } from 'lucide-react';
 import { collection, addDoc } from 'firebase/firestore';
 import { db } from '../firebase';
+import {
+  CANONICAL_EMAIL,
+  CANONICAL_HOME_FAQS,
+  CANONICAL_PRIMARY_PHONE,
+  CANONICAL_PRIMARY_TEL,
+  CANONICAL_SECONDARY_PHONE
+} from '../seoData';
 
 export default function Contact() {
   const [openFaqId, setOpenFaqId] = useState<number | null>(0);
@@ -61,49 +68,14 @@ export default function Contact() {
     }
   };
 
-  const faqs = [
-    {
-      q: 'What age can children start training?',
-      a: 'Students can join from Age 4 onwards in our Little Tigers batch, with separate youth and adult sessions up to black belt level.'
-    },
-    {
-      q: 'Where are the Pune Dojo branches located?',
-      a: 'We operate at Manaji Nagar (Vasundhara Pre-Primary School, Narhe), Bhumkar Bridge Road, and Jambulwadi Lake View.'
-    },
-    {
-      q: 'How do parents check Belt Exam results and Roll IDs?',
-      a: 'Visit the Student Portal and enter your Roll ID (e.g., LKCP-2026-001) to view belt progress, register for exams, or check results.'
-    }
-  ];
-
-  useEffect(() => {
-    const schemaId = 'json-ld-faq-page';
-    let scriptElement = document.getElementById(schemaId) as HTMLScriptElement | null;
-    if (!scriptElement) {
-      scriptElement = document.createElement('script');
-      scriptElement.id = schemaId;
-      scriptElement.type = 'application/ld+json';
-      document.head.appendChild(scriptElement);
-    }
-    scriptElement.textContent = JSON.stringify({
-      '@context': 'https://schema.org',
-      '@type': 'FAQPage',
-      mainEntity: faqs.map((faq) => ({
-        '@type': 'Question',
-        name: faq.q,
-        acceptedAnswer: { '@type': 'Answer', text: faq.a }
-      }))
-    });
-  }, []);
-
   return (
-    <div id="contact" className="space-y-10">
+    <div id="contact" className="space-y-10 scroll-mt-24">
       <div>
         <span className="font-mono text-[10px] uppercase tracking-[0.25em] text-amber-500 font-bold block mb-1.5">
-          📞 DOJO DESK &amp; PARENT ENQUIRY
+          DOJO DESK &amp; PARENT ENQUIRY
         </span>
         <h2 className="font-heading text-2xl sm:text-3xl font-black uppercase tracking-wider text-white">
-          Contact Lions Karate Club Pune
+          Contact Lions Karate Club Pune &amp; FAQs
         </h2>
       </div>
 
@@ -111,24 +83,39 @@ export default function Contact() {
         <div className="lg:col-span-5 space-y-4">
           <div className="bg-slate-900/50 border border-zinc-800 rounded-2xl p-5 space-y-3">
             <a
-              href="tel:+919049688172"
+              href={`tel:${CANONICAL_PRIMARY_TEL}`}
               className="flex items-center gap-3 p-3 rounded-xl bg-slate-950 border border-zinc-800 hover:border-amber-500/40 transition-colors"
             >
-              <Phone className="w-4 h-4 text-amber-500" />
+              <Phone className="w-4 h-4 text-amber-500 shrink-0" />
               <div>
-                <span className="text-[10px] font-mono text-zinc-500 uppercase block">Sensei Direct Phone</span>
-                <span className="text-sm font-mono font-bold text-white">+91 90496 88172</span>
+                <span className="text-[10px] font-mono text-zinc-500 uppercase block">
+                  Manaji Nagar HQ &amp; Jambulwadi
+                </span>
+                <span className="text-sm font-mono font-bold text-white">{CANONICAL_PRIMARY_PHONE}</span>
               </div>
             </a>
 
             <a
-              href="mailto:LIONSKARATECLUBPUNE09@gmail.com"
+              href="tel:+919309764305"
               className="flex items-center gap-3 p-3 rounded-xl bg-slate-950 border border-zinc-800 hover:border-amber-500/40 transition-colors"
             >
-              <Mail className="w-4 h-4 text-amber-500" />
+              <Phone className="w-4 h-4 text-amber-500 shrink-0" />
+              <div>
+                <span className="text-[10px] font-mono text-zinc-500 uppercase block">
+                  Bhumkar Bridge Branch
+                </span>
+                <span className="text-sm font-mono font-bold text-white">{CANONICAL_SECONDARY_PHONE}</span>
+              </div>
+            </a>
+
+            <a
+              href={`mailto:${CANONICAL_EMAIL}`}
+              className="flex items-center gap-3 p-3 rounded-xl bg-slate-950 border border-zinc-800 hover:border-amber-500/40 transition-colors"
+            >
+              <Mail className="w-4 h-4 text-amber-500 shrink-0" />
               <div className="min-w-0">
                 <span className="text-[10px] font-mono text-zinc-500 uppercase block">Official Email</span>
-                <span className="text-xs font-mono text-white break-all">LIONSKARATECLUBPUNE09@gmail.com</span>
+                <span className="text-xs font-mono text-white break-all">{CANONICAL_EMAIL}</span>
               </div>
             </a>
 
@@ -136,13 +123,13 @@ export default function Contact() {
               <Clock className="w-4 h-4 text-red-500 shrink-0" />
               <div className="text-xs text-zinc-300">
                 <span className="font-bold block text-white">Mon – Sat · 5:00 PM – 9:30 PM</span>
-                <span className="text-[11px] text-zinc-400">Evening batches across all Pune branches</span>
+                <span className="text-[11px] text-zinc-400">All 3 Pune Dojo Centers</span>
               </div>
             </div>
           </div>
 
           <div className="space-y-2">
-            {faqs.map((faq, idx) => {
+            {CANONICAL_HOME_FAQS.map((faq, idx) => {
               const isOpen = openFaqId === idx;
               return (
                 <div key={faq.q} className="bg-slate-900/50 border border-zinc-800 rounded-xl overflow-hidden">
@@ -152,10 +139,10 @@ export default function Contact() {
                     className="w-full flex items-center justify-between gap-3 p-4 text-left text-xs font-heading font-bold uppercase text-white cursor-pointer"
                   >
                     <span>{faq.q}</span>
-                    <ChevronDown className={`w-4 h-4 text-amber-500 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+                    <ChevronDown className={`w-4 h-4 text-amber-500 transition-transform shrink-0 ${isOpen ? 'rotate-180' : ''}`} />
                   </button>
                   {isOpen && (
-                    <div className="px-4 pb-4 text-xs text-zinc-400 border-t border-zinc-800/70 pt-2.5 leading-relaxed">
+                    <div className="px-4 pb-4 text-xs text-zinc-300 border-t border-zinc-800/70 pt-2.5 leading-relaxed">
                       {faq.a}
                     </div>
                   )}

@@ -20,10 +20,21 @@ import TrailerOverlay from './components/TrailerOverlay';
 import SEOConfig from './components/SEOConfig';
 import WhatsAppFAB from './components/WhatsAppFAB';
 
+import LocalAreaPage from './components/LocalAreaPage';
+import {
+  CANONICAL_BRANCHES,
+  CANONICAL_EMAIL,
+  CANONICAL_LOGO_URL,
+  LOCAL_AREA_PAGES,
+  LocalAreaConfig,
+  findLocalAreaByPath
+} from './seoData';
+
 import { ShieldAlert, ArrowLeft, RefreshCw, Instagram, Youtube, MessageCircle } from 'lucide-react';
 
 type ViewType =
   | 'home'
+  | 'area'
   | 'admission'
   | 'success'
   | 'admin'
@@ -34,7 +45,8 @@ type ViewType =
 
 export default function App() {
   const [view, setView] = useState<ViewType>('home');
-  const [showTrailer, setShowTrailer] = useState<boolean>(true);
+  const [activeArea, setActiveArea] = useState<LocalAreaConfig | null>(null);
+  const [showTrailer, setShowTrailer] = useState<boolean>(false);
   const [selectedBatchText, setSelectedBatchText] = useState('');
   const [studentPortalTab, setStudentPortalTab] = useState<'progress' | 'exam' | 'attendance'>('progress');
 
@@ -46,6 +58,7 @@ export default function App() {
   useEffect(() => {
     const parseLocationAndHash = () => {
       const hash = window.location.hash;
+      const pathname = window.location.pathname;
       const urlParams = new URLSearchParams(window.location.search);
 
       let hashParams = new URLSearchParams();
@@ -65,9 +78,11 @@ export default function App() {
 
       if (hash.startsWith('#coach')) {
         setShowTrailer(false);
+        setActiveArea(null);
         setView('coach');
       } else if (hash.startsWith('#admin')) {
         setShowTrailer(false);
+        setActiveArea(null);
         setView('admin');
       } else if (
         hash.startsWith('#student-portal') ||
@@ -75,50 +90,67 @@ export default function App() {
         hash.startsWith('#results')
       ) {
         setShowTrailer(false);
+        setActiveArea(null);
         setView('student-portal');
         setStudentPortalTab('progress');
       } else if (hash.startsWith('#belt-exam')) {
         setShowTrailer(false);
+        setActiveArea(null);
         setView('student-portal');
         setStudentPortalTab('exam');
       } else if (hash.startsWith('#attendance')) {
         setShowTrailer(false);
+        setActiveArea(null);
         setView('student-portal');
         setStudentPortalTab('attendance');
       } else if (hash.startsWith('#checkin')) {
         setShowTrailer(false);
+        setActiveArea(null);
         setView('checkin');
       } else if (hash.startsWith('#examiner-scoring') || hash.startsWith('#scoring')) {
         setShowTrailer(false);
+        setActiveArea(null);
         setView('examiner-scoring');
       } else if (hash.startsWith('#admission')) {
         setShowTrailer(false);
+        setActiveArea(null);
         setView('admission');
       } else if (hash.startsWith('#success')) {
         setShowTrailer(false);
+        setActiveArea(null);
         setView('success');
         const match = hash.match(/\?id=([a-zA-Z0-9_\-]+)/);
         if (match && match[1]) {
           setSuccessDocId(match[1]);
         }
-      } else if (hash.startsWith('#practice')) {
-        setShowTrailer(false);
-        setView('home');
-      } else if (hash.startsWith('#coaches')) {
-        setShowTrailer(false);
-        setView('home');
-        setTimeout(() => {
-          document.getElementById('coaches')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }, 120);
       } else {
-        setView('home');
+        const matchedArea = findLocalAreaByPath(pathname);
+        if (matchedArea && !hash) {
+          setShowTrailer(false);
+          setActiveArea(matchedArea);
+          setView('area');
+        } else if (hash.startsWith('#coaches')) {
+          setShowTrailer(false);
+          setActiveArea(null);
+          setView('home');
+          setTimeout(() => {
+            document.getElementById('coaches')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 120);
+        } else {
+          setActiveArea(null);
+          setView('home');
+        }
       }
     };
 
     window.addEventListener('hashchange', parseLocationAndHash);
+    window.addEventListener('popstate', parseLocationAndHash);
     parseLocationAndHash();
 
-    return () => window.removeEventListener('hashchange', parseLocationAndHash);
+    return () => {
+      window.removeEventListener('hashchange', parseLocationAndHash);
+      window.removeEventListener('popstate', parseLocationAndHash);
+    };
   }, []);
 
   useEffect(() => {
@@ -148,6 +180,21 @@ export default function App() {
     fetchSuccessRecord();
   }, [view, successDocId]);
 
+  const navigateToArea = (path: string) => {
+    const matched = findLocalAreaByPath(path);
+    if (!matched) {
+      navigateTo('home');
+      return;
+    }
+    setShowTrailer(false);
+    setActiveArea(matched);
+    setView('area');
+    if (window.location.pathname !== matched.path || window.location.hash) {
+      window.history.pushState({}, '', matched.path);
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const navigateTo = (
     nextView: ViewType | 'belt-exam' | 'attendance',
     options?: { batchName?: string; docId?: string }
@@ -158,42 +205,55 @@ export default function App() {
     }
 
     if (nextView === 'home') {
+      setActiveArea(null);
       const currentHash = window.location.hash;
       const sectionHashes = ['#about', '#kata', '#practice', '#batches', '#coaches', '#gallery', '#testimonials', '#contact'];
-      if (!sectionHashes.includes(currentHash)) {
+      if (window.location.pathname !== '/') {
+        const targetHash = sectionHashes.includes(currentHash) ? currentHash : '';
+        window.history.pushState({}, '', `/${targetHash}`);
+      } else if (!sectionHashes.includes(currentHash)) {
         window.location.hash = '';
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
       setView('home');
     } else if (nextView === 'admission') {
+      setActiveArea(null);
       window.location.hash = 'admission';
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (nextView === 'admin') {
+      setActiveArea(null);
       window.location.hash = 'admin';
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (nextView === 'student-portal') {
+      setActiveArea(null);
       setStudentPortalTab('progress');
       window.location.hash = 'student-portal';
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (nextView === 'belt-exam') {
+      setActiveArea(null);
       setStudentPortalTab('exam');
       window.location.hash = 'belt-exam';
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (nextView === 'coach') {
+      setActiveArea(null);
       window.location.hash = 'coach';
       window.scrollTo({ top: 0, behavior: 'smooth' });
       setView('coach');
     } else if (nextView === 'checkin') {
+      setActiveArea(null);
       window.location.hash = 'checkin';
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (nextView === 'examiner-scoring') {
+      setActiveArea(null);
       window.location.hash = 'examiner-scoring';
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (nextView === 'attendance') {
+      setActiveArea(null);
       setStudentPortalTab('attendance');
       window.location.hash = 'attendance';
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (nextView === 'success' && options?.docId) {
+      setActiveArea(null);
       setSuccessDocId(options.docId);
       window.location.hash = `success?id=${options.docId}`;
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -205,41 +265,49 @@ export default function App() {
       {/* Dynamic SEO Headers */}
       {view === 'home' && (
         <SEOConfig
-          title="Karate & Kickboxing Classes in Narhe, Pune | Lions Karate Club Pune (LKCP)"
-          description="Join Lions Karate Club Pune (Manaji Nagar & Bhumkar Nagar, Narhe) for Shotokan Karate (Ages 4+), Kids & Women's Self-Defense, and Kickboxing. 500+ students trained, WKF/KAI pathway. Book 1 Free Trial!"
-          pagePath=""
+          title="Karate & Kickboxing Classes in Narhe, Dhayari & Ambegaon Pune | Lions Karate Club Pune"
+          description="Join Lions Karate Club Pune across Manaji Nagar (HQ), Bhumkar Bridge & Jambulwadi for Shotokan Karate (Ages 4+), Kids Self-Defense & Kickboxing. Mon–Sat 5:00–9:30 PM. Book a Free Trial!"
+          pagePath="/"
+        />
+      )}
+      {view === 'area' && activeArea && (
+        <SEOConfig
+          title={activeArea.seoTitle}
+          description={activeArea.seoDescription}
+          pagePath={activeArea.path}
+          faqs={activeArea.faqs}
         />
       )}
       {view === 'admission' && (
         <SEOConfig
-          title="Online Student Admission"
-          description="Register at Lions Karate Club Pune and receive your official Student Roll ID."
-          pagePath="#admission"
+          title="Online Student Admission | Lions Karate Club Pune"
+          description="Register at Lions Karate Club Pune (Manaji Nagar, Bhumkar Bridge & Jambulwadi) and receive your official Student Roll ID."
+          pagePath="/#admission"
         />
       )}
       {view === 'success' && (
         <SEOConfig
-          title="Registration Confirmed | Student ID"
-          description="Your admission with Lions Karate Club Pune is recorded. View your student ID pass."
-          pagePath="#success"
+          title="Registration Confirmed | Student ID | Lions Karate Club Pune"
+          description="Your admission with Lions Karate Club Pune is recorded. View your official student ID pass."
+          pagePath="/#success"
         />
       )}
       {view === 'admin' && (
         <SEOConfig
-          title="Admin Console"
-          description="Lions Karate Club Pune administration directory and grading management."
-          pagePath="#admin"
+          title="Admin Console | Lions Karate Club Pune"
+          description="Lions Karate Club Pune administration directory, belt exam grading, and parent reviews console."
+          pagePath="/#admin"
         />
       )}
       {view === 'student-portal' && (
         <SEOConfig
-          title="Student Progress & Belt Exam Portal"
+          title="Student Progress & Belt Exam Portal | Lions Karate Club Pune"
           description="Check belt progress, register for upcoming belt exams, and view official examination results."
-          pagePath="#student-portal"
+          pagePath="/#student-portal"
         />
       )}
 
-      {/* Cinematic Intro Trailer Overlay on Home Entry */}
+      {/* On-Demand Practice Trailer Modal */}
       {view === 'home' && showTrailer && (
         <TrailerOverlay onEnter={() => setShowTrailer(false)} />
       )}
@@ -254,12 +322,32 @@ export default function App() {
       {/* VIEW 1: LANDING PAGE */}
       {view === 'home' && (
         <main className="flex-grow">
-          <Hero onNavigate={(v) => navigateTo(v as ViewType)} />
-          <DojoExplorer onSelectBatch={(bName) => navigateTo('admission', { batchName: bName })} />
+          <Hero
+            onNavigate={(v) => navigateTo(v as ViewType)}
+            onOpenTrailer={() => setShowTrailer(true)}
+          />
+          <DojoExplorer
+            onSelectBatch={(bName) => navigateTo('admission', { batchName: bName })}
+            onNavigateArea={navigateToArea}
+          />
           <Coaches />
           <DojoVideos />
           <HallOfChampions />
           <DojoMapEmbed />
+          <WhatsAppFAB />
+        </main>
+      )}
+
+      {/* VIEW 1B: LOCAL SOUTH PUNE NEIGHBORHOOD LANDING PAGE */}
+      {view === 'area' && activeArea && (
+        <main className="flex-grow">
+          <LocalAreaPage
+            area={activeArea}
+            onBackHome={() => navigateTo('home')}
+            onOpenAdmission={(branchPrefill) => navigateTo('admission', { batchName: branchPrefill })}
+            onOpenStudentPortal={() => navigateTo('student-portal')}
+            onNavigateArea={navigateToArea}
+          />
           <WhatsAppFAB />
         </main>
       )}
@@ -374,11 +462,11 @@ export default function App() {
 
       {/* FOOTER */}
       <footer className="bg-black border-t border-zinc-900 py-12 px-4 sm:px-6 lg:px-8 no-print">
-        <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-4 gap-8">
-          <div className="md:col-span-2 space-y-4">
+        <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-8">
+          <div className="md:col-span-4 space-y-4">
             <div className="flex items-center gap-3">
               <img
-                src="https://res.cloudinary.com/dlzdagymx/image/upload/q_auto/f_auto/w_88,h_88,c_fill/v1781350907/logo_new_bgwsw9.jpg"
+                src={CANONICAL_LOGO_URL}
                 alt="Lions Karate Club Pune Logo"
                 className="w-10 h-10 object-cover rounded-full border border-amber-500/40"
                 referrerPolicy="no-referrer"
@@ -388,7 +476,7 @@ export default function App() {
               </span>
             </div>
             <p className="text-zinc-400 text-xs leading-relaxed max-w-md">
-              Traditional Shotokan Karate, Self-Defense, and Kickboxing Academy serving Narhe, Manaji Nagar, Bhumkar Bridge &amp; Jambulwadi, Pune.
+              Traditional Shotokan Karate, Self-Defense, and Kickboxing Academy serving Narhe, Manaji Nagar, Dhayari, Ambegaon, Katraj, Bhumkar Bridge &amp; Jambulwadi, Pune.
             </p>
             <div className="flex items-center gap-3 pt-1">
               <a
@@ -421,7 +509,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="space-y-3">
+          <div className="md:col-span-2 space-y-3">
             <span className="text-xs font-heading font-black uppercase tracking-wider text-amber-500 block">
               Club Portals
             </span>
@@ -444,31 +532,49 @@ export default function App() {
             </div>
           </div>
 
-          <div className="space-y-3">
+          <div className="md:col-span-2 space-y-3">
             <span className="text-xs font-heading font-black uppercase tracking-wider text-amber-500 block">
-              Dojo Branches (Narhe, Pune)
+              South Pune Areas
+            </span>
+            <div className="flex flex-col space-y-2 text-xs text-zinc-400">
+              {LOCAL_AREA_PAGES.map((area) => (
+                <a
+                  key={area.path}
+                  href={area.path}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigateToArea(area.path);
+                  }}
+                  className="hover:text-white text-left transition-colors"
+                >
+                  {area.shortTabLabel}
+                </a>
+              ))}
+            </div>
+          </div>
+
+          <div className="md:col-span-4 space-y-3">
+            <span className="text-xs font-heading font-black uppercase tracking-wider text-amber-500 block">
+              Dojo Branches (Mon–Sat · 5:00 PM – 9:30 PM)
             </span>
             <div className="text-xs text-zinc-300 leading-relaxed space-y-3">
-              <p>
-                <strong className="text-white block">Main Branch:</strong>
-                Lions Karate Club Pune - Manaji Nagar, Ground Floor, Near Manajinagar Ganpati Mandir, Narhe, Pune 411041 | Phone:{' '}
-                <a href="tel:+919049688172" className="text-amber-400 hover:underline font-mono">
-                  +91 90496 88172
-                </a>{' '}
-                | Mon–Fri 5:00 PM – 8:00 PM
-              </p>
-              <p>
-                <strong className="text-white block">Branch 2:</strong>
-                Lions Karate Club Pune - Bhumkar Nagar, Vasundhara Pre Primary School Hall, Near Savtamali Mandir, Bhumkar Nagar, Mokarwadi, Narhe, Pune 411041 | Phone:{' '}
-                <a href="tel:+919309764305" className="text-amber-400 hover:underline font-mono">
-                  +91 93097 64305
-                </a>{' '}
-                | Mon–Sat 5:00 PM – 8:00 PM
-              </p>
+              {CANONICAL_BRANCHES.map((branch) => (
+                <p key={branch.id}>
+                  <strong className="text-white block">{branch.shortName}:</strong>
+                  {branch.fullAddress} |{' '}
+                  <a
+                    href={`tel:${branch.telephone.replace(/\s+/g, '')}`}
+                    className="text-amber-400 hover:underline font-mono"
+                  >
+                    {branch.telephone}
+                  </a>{' '}
+                  | {branch.timing}
+                </p>
+              ))}
               <p className="pt-1 text-zinc-400">
                 Email:{' '}
-                <a href="mailto:lionskarateclubpune@gmail.com" className="hover:text-white break-all">
-                  lionskarateclubpune@gmail.com
+                <a href={`mailto:${CANONICAL_EMAIL}`} className="text-amber-400 hover:underline break-all">
+                  {CANONICAL_EMAIL}
                 </a>
               </p>
             </div>

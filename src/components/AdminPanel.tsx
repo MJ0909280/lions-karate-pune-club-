@@ -31,6 +31,7 @@ import ProgressCard from './ProgressCard';
 import SEOVisibilityConsole from './SEOVisibilityConsole';
 import AdminAchievementsTab from './AdminAchievementsTab';
 import AdminVideosManager from './AdminVideosManager';
+import AdminReviewsTab from './AdminReviewsTab';
 import { 
   ShieldCheck, 
   LogOut, 
@@ -78,7 +79,8 @@ import {
   ArrowRight,
   Lock,
   Unlock,
-  ExternalLink
+  ExternalLink,
+  Star
 } from 'lucide-react';
 
 // @ts-ignore
@@ -311,7 +313,7 @@ export default function AdminPanel() {
   }, []);
 
   // Tab navigation console state
-  const [adminTab, setAdminTab] = useState<'parent_queries' | 'admissions' | 'batches' | 'site_settings' | 'exams' | 'seo_ai' | 'bills' | 'duplicate_finder' | 'overdue_reminders' | 'achievements'>('admissions');
+  const [adminTab, setAdminTab] = useState<'parent_queries' | 'admissions' | 'batches' | 'site_settings' | 'exams' | 'seo_ai' | 'bills' | 'duplicate_finder' | 'overdue_reminders' | 'achievements' | 'reviews'>('admissions');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   // Monthly Fee Cycle (1st - 10th of every month) States
@@ -4107,6 +4109,18 @@ export default function AdminPanel() {
                 <Trophy className="w-3.5 h-3.5 shrink-0" />
                 <span>Achievements</span>
               </button>
+
+              <button
+                onClick={() => setAdminTab('reviews')}
+                className={`font-heading font-black text-xs tracking-widest uppercase pb-4 border-b-2 transition-all cursor-pointer flex items-center space-x-1.5 ${
+                  adminTab === 'reviews' 
+                    ? 'border-yellow-500 text-yellow-500 font-extrabold' 
+                    : 'border-transparent text-zinc-550 hover:text-zinc-300'
+                }`}
+              >
+                <Star className="w-3.5 h-3.5 shrink-0" />
+                <span>Reviews</span>
+              </button>
             </div>
 
             {adminTab === 'bills' && (
@@ -4152,6 +4166,7 @@ export default function AdminPanel() {
                   {adminTab === 'duplicate_finder' && <AlertOctagon className="w-4 h-4 text-red-500" />}
                   {adminTab === 'overdue_reminders' && <MessageCircle className="w-4 h-4 text-red-500" />}
                   {adminTab === 'achievements' && <Trophy className="w-4 h-4 text-yellow-500" />}
+                  {adminTab === 'reviews' && <Star className="w-4 h-4 text-yellow-500" />}
 
                   <span className="font-heading font-black text-xs uppercase tracking-widest text-zinc-100">
                     {adminTab === 'admissions' && 'Student Directory'}
@@ -4164,6 +4179,7 @@ export default function AdminPanel() {
                     {adminTab === 'duplicate_finder' && 'Duplicate ID Finder'}
                     {adminTab === 'overdue_reminders' && 'Monthly Fees (1st–10th)'}
                     {adminTab === 'achievements' && 'Achievements'}
+                    {adminTab === 'reviews' && 'Parent Reviews'}
                   </span>
 
                   {adminTab === 'parent_queries' && parentQueries.filter(q => q.status === 'new').length > 0 && (
@@ -4361,6 +4377,22 @@ export default function AdminPanel() {
                       <span className="font-heading font-bold text-xs uppercase tracking-wider">Achievements</span>
                     </div>
                     {adminTab === 'achievements' && <Check className="w-3.5 h-3.5 text-yellow-500" />}
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setAdminTab('reviews');
+                      setIsMobileMenuOpen(false);
+                    }}
+                    className={`w-full px-4 py-3 flex items-center justify-between text-left transition-all hover:bg-zinc-900/65 ${
+                      adminTab === 'reviews' ? 'bg-zinc-900/30 text-yellow-500' : 'text-zinc-400'
+                    }`}
+                  >
+                    <div className="flex items-center space-x-3">
+                      <Star className={`w-4 h-4 ${adminTab === 'reviews' ? 'text-yellow-500' : 'text-zinc-500'}`} />
+                      <span className="font-heading font-bold text-xs uppercase tracking-wider">Parent Reviews</span>
+                    </div>
+                    {adminTab === 'reviews' && <Check className="w-3.5 h-3.5 text-yellow-500" />}
                   </button>
                 </div>
               )}
@@ -10340,6 +10372,9 @@ export default function AdminPanel() {
 
       {/* Achievements / Hall of Champions Tab */}
       {adminTab === 'achievements' && <AdminAchievementsTab />}
+
+      {/* Admin-Editable Parent Reviews Tab */}
+      {adminTab === 'reviews' && <AdminReviewsTab />}
 
       {/* Duplicate ID Diagnostic & Repair Modal */}
       {duplicateRepairOpen && (

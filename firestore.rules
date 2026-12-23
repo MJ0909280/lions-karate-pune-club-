@@ -294,6 +294,31 @@ service cloud.firestore {
              isOptionalNum(data, 'updatedAt');
     }
 
+    // Validation blueprint: Parent Reviews
+    function isValidParentReview(data) {
+      return data.keys().hasAll([
+               'authorName', 'studentContext', 'branchArea',
+               'rating', 'reviewText', 'isPublished', 'isFeatured', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'authorName', 'studentContext', 'branchArea',
+               'rating', 'reviewText', 'isPublished', 'isFeatured',
+               'displayOrder', 'createdAt', 'updatedAt'
+             ]) &&
+             isStrLen(data.authorName, 1, 120) &&
+             isStrLen(data.studentContext, 1, 160) &&
+             isStrLen(data.branchArea, 1, 80) &&
+             data.rating is int &&
+             data.rating >= 1 &&
+             data.rating <= 5 &&
+             isStrLen(data.reviewText, 5, 1000) &&
+             data.isPublished is bool &&
+             data.isFeatured is bool &&
+             isOptionalNum(data, 'displayOrder') &&
+             data.createdAt is int &&
+             isOptionalNum(data, 'updatedAt');
+    }
+
     // Admissions collection
     match /admissions/{admissionId} {
       allow create: if isValidId(admissionId) && (isAdmin() || isValidAdmissionCreate(incoming()));
@@ -484,6 +509,15 @@ service cloud.firestore {
       allow create: if isValidId(videoId) && isAdmin() && isValidDojoVideo(incoming());
       allow update: if isValidId(videoId) && isAdmin() && isValidDojoVideo(incoming());
       allow delete: if isValidId(videoId) && isAdmin();
+    }
+
+    // Admin-Curated Parent Reviews collection
+    match /parent_reviews/{reviewId} {
+      allow get: if isValidId(reviewId) && (isAdmin() || resource.data.isPublished == true);
+      allow list: if isAdmin() || resource.data.isPublished == true;
+      allow create: if isValidId(reviewId) && isAdmin() && isValidParentReview(incoming());
+      allow update: if isValidId(reviewId) && isAdmin() && isValidParentReview(incoming());
+      allow delete: if isValidId(reviewId) && isAdmin();
     }
   }
 }

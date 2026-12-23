@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { collection, onSnapshot } from 'firebase/firestore';
+import { collection, getDocs } from 'firebase/firestore';
 import { db } from '../firebase';
 import { BATCH_TIMINGS, BatchInfo } from '../types';
 import {
@@ -18,6 +18,8 @@ interface BatchesProps {
   onSelectBatch: (batchName: string) => void;
 }
 
+let cachedBatches: BatchInfo[] | null = null;
+
 function getCohortShortLabel(name: string): string {
   if (name.toLowerCase().includes('little')) return 'Little Tigers';
   if (name.toLowerCase().includes('young')) return 'Young Warriors';
@@ -26,24 +28,31 @@ function getCohortShortLabel(name: string): string {
 }
 
 export default function Batches({ onSelectBatch }: BatchesProps) {
-  const [batches, setBatches] = useState<BatchInfo[]>(BATCH_TIMINGS);
+  const [batches, setBatches] = useState<BatchInfo[]>(() => cachedBatches || BATCH_TIMINGS);
   const [selectedInPersonId, setSelectedInPersonId] = useState<string>(BATCH_TIMINGS[0].id);
 
   useEffect(() => {
-    const unsub = onSnapshot(
-      collection(db, 'batches'),
-      (snap) => {
-        if (!snap.empty) {
+    let active = true;
+    const loadBatches = async () => {
+      if (cachedBatches) return;
+      try {
+        const snap = await getDocs(collection(db, 'batches'));
+        if (active && !snap.empty) {
           const list: BatchInfo[] = [];
           snap.forEach((docSnap) => {
             list.push({ id: docSnap.id, ...docSnap.data() } as BatchInfo);
           });
+          cachedBatches = list;
           setBatches(list);
         }
-      },
-      () => {}
-    );
-    return () => unsub();
+      } catch {
+        // Fallback to static BATCH_TIMINGS
+      }
+    };
+    loadBatches();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const { inPersonBatches, onlineBatch } = useMemo(() => {

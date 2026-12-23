@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { Play, Flame, ArrowRight } from 'lucide-react';
 
@@ -7,27 +7,43 @@ interface KataShowcaseProps {
   onOpenPractice?: () => void;
 }
 
+let cachedKataVideos: { kataVideoUrl?: string; kataVideoUrl2?: string } | null = null;
+
 export default function KataShowcase({ onOpenPractice }: KataShowcaseProps) {
   const [kataVideoUrl, setKataVideoUrl] = useState<string>(
-    'https://res.cloudinary.com/dlzdagymx/video/upload/v1784001539/WhatsApp_Video_2026-07-14_at_9.23.13_AM_sve0ia.mp4'
+    () =>
+      cachedKataVideos?.kataVideoUrl ||
+      'https://res.cloudinary.com/dlzdagymx/video/upload/v1784001539/WhatsApp_Video_2026-07-14_at_9.23.13_AM_sve0ia.mp4'
   );
   const [kataVideoUrl2, setKataVideoUrl2] = useState<string>(
-    'https://res.cloudinary.com/dlzdagymx/video/upload/v1783699434/Kata_hcvwxf.mp4'
+    () =>
+      cachedKataVideos?.kataVideoUrl2 ||
+      'https://res.cloudinary.com/dlzdagymx/video/upload/v1783699434/Kata_hcvwxf.mp4'
   );
 
   useEffect(() => {
-    const unsub = onSnapshot(
-      doc(db, 'settings', 'video'),
-      (snap) => {
-        if (snap.exists()) {
+    let active = true;
+    const loadKataVideos = async () => {
+      if (cachedKataVideos) return;
+      try {
+        const snap = await getDoc(doc(db, 'settings', 'video'));
+        if (active && snap.exists()) {
           const data = snap.data();
+          cachedKataVideos = {
+            kataVideoUrl: data.kataVideoUrl,
+            kataVideoUrl2: data.kataVideoUrl2
+          };
           if (data.kataVideoUrl) setKataVideoUrl(data.kataVideoUrl);
           if (data.kataVideoUrl2) setKataVideoUrl2(data.kataVideoUrl2);
         }
-      },
-      () => {}
-    );
-    return () => unsub();
+      } catch {
+        // Silently keep defaults
+      }
+    };
+    loadKataVideos();
+    return () => {
+      active = false;
+    };
   }, []);
 
 

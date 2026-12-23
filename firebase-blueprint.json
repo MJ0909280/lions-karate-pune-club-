@@ -259,6 +259,25 @@
         "updatedAt": { "type": "number", "description": "Timestamp updated (ms)" }
       },
       "required": ["title", "videoUrl", "sourceType", "category", "isPublished", "isFeatured", "createdAt"]
+    },
+    "parentReview": {
+      "title": "ParentReview",
+      "description": "Represents an admin-curated parent testimonial displayed on the public website and review schema.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "description": "Unique document ID" },
+        "authorName": { "type": "string", "maxLength": 120, "description": "Name of the parent or reviewer" },
+        "studentContext": { "type": "string", "maxLength": 160, "description": "Child age, belt level, or role note" },
+        "branchArea": { "type": "string", "maxLength": 80, "description": "Branch or Pune locality tag" },
+        "rating": { "type": "number", "description": "Star rating from 1 to 5" },
+        "reviewText": { "type": "string", "maxLength": 1000, "description": "Testimonial quote text" },
+        "isPublished": { "type": "boolean", "description": "Whether the review is visible on the public website" },
+        "isFeatured": { "type": "boolean", "description": "Whether the review is prioritized at the top" },
+        "displayOrder": { "type": "number", "description": "Optional sort weight" },
+        "createdAt": { "type": "number", "description": "Timestamp created (ms)" },
+        "updatedAt": { "type": "number", "description": "Timestamp updated (ms)" }
+      },
+      "required": ["authorName", "studentContext", "branchArea", "rating", "reviewText", "isPublished", "isFeatured", "createdAt"]
     }
   },
   "firestore": {
@@ -317,6 +336,10 @@
     "/dojo_videos/{videoId}": {
       "schema": "dojoVideo",
       "description": "Store Cloudinary MP4 and YouTube videos for the public Dojo Videos showcase."
+    },
+    "/parent_reviews/{reviewId}": {
+      "schema": "parentReview",
+      "description": "Store admin-editable parent reviews and testimonials."
     }
   }
 }
