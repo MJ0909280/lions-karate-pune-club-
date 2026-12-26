@@ -322,6 +322,13 @@ export default function App() {
           pagePath="/#belt-exam"
         />
       )}
+      {view === 'examiner-scoring' && (
+        <SEOConfig
+          title="Examiner Exam-Day Desk | Lions Karate Club Pune"
+          description="Exam-day attendance check-in and badge grading desk for authorized Lions Karate Club Pune examiners."
+          pagePath="/#examiner-scoring"
+        />
+      )}
 
       {/* On-Demand Practice Trailer Modal */}
       {view === 'home' && showTrailer && (
@@ -561,6 +568,9 @@ export default function App() {
               </button>
               <button type="button" onClick={() => navigateTo('belt-exam')} className="hover:text-white text-left cursor-pointer">
                 Belt Exam Registration
+              </button>
+              <button type="button" onClick={() => navigateTo('examiner-scoring')} className="hover:text-white text-left cursor-pointer">
+                Examiner Portal
               </button>
               <button type="button" onClick={() => navigateTo('admin')} className="hover:text-white text-left cursor-pointer">
                 Admin Console

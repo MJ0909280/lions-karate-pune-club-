@@ -116,7 +116,7 @@ export default function Navbar({ currentView, studentPortalTab, onNavigate }: Na
         </button>
 
         {/* Desktop Nav */}
-        <div className="hidden lg:flex items-center space-x-5 text-[11px] font-heading font-bold uppercase tracking-wider">
+        <div className="hidden lg:flex items-center space-x-4 xl:space-x-5 text-[11px] font-heading font-bold uppercase tracking-wider whitespace-nowrap">
           <button
             type="button"
             onClick={() => {
@@ -166,24 +166,24 @@ export default function Navbar({ currentView, studentPortalTab, onNavigate }: Na
           <button
             type="button"
             onClick={() => onNavigate('belt-exam')}
-            className={`flex items-center gap-1 cursor-pointer transition-colors ${
+            className={`flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
               currentView === 'belt-exam' || (currentView === 'student-portal' && studentPortalTab === 'exam')
                 ? 'text-yellow-500'
                 : 'text-zinc-300 hover:text-white'
             }`}
           >
             <Award className="w-3.5 h-3.5" />
-            <span>Belt Exam</span>
+            <span>Belt Exam Registration</span>
           </button>
           <button
             type="button"
-            onClick={() => onNavigate('checkin')}
-            className={`flex items-center gap-1 cursor-pointer transition-colors ${
-              currentView === 'checkin' ? 'text-yellow-500' : 'text-zinc-300 hover:text-white'
+            onClick={() => onNavigate('examiner-scoring')}
+            className={`flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+              currentView === 'examiner-scoring' ? 'text-yellow-500' : 'text-zinc-300 hover:text-white'
             }`}
           >
             <UserCheck className="w-3.5 h-3.5" />
-            <span>Check-In</span>
+            <span>Examiner</span>
           </button>
           <button
             type="button"
@@ -284,19 +284,19 @@ export default function Navbar({ currentView, studentPortalTab, onNavigate }: Na
               }}
               className="p-3 rounded-lg bg-slate-900 border border-zinc-800 text-left text-xs font-heading font-bold uppercase text-zinc-200 flex items-center gap-1.5 cursor-pointer"
             >
-              <Award className="w-3.5 h-3.5 text-amber-500" />
-              <span>Belt Exam</span>
+              <Award className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span>Belt Exam Reg</span>
             </button>
             <button
               type="button"
               onClick={() => {
                 setIsOpen(false);
-                onNavigate('checkin');
+                onNavigate('examiner-scoring');
               }}
               className="p-3 rounded-lg bg-slate-900 border border-zinc-800 text-left text-xs font-heading font-bold uppercase text-zinc-200 flex items-center gap-1.5 cursor-pointer"
             >
-              <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Exam Check-In</span>
+              <UserCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>Examiner</span>
             </button>
             <button
               type="button"

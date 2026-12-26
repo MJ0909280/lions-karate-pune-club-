@@ -528,12 +528,14 @@ service cloud.firestore {
              ]) &&
              data.keys().hasOnly([
                'title', 'examDate', 'venueDetails', 'registrationOpen',
-               'resultsPublished', 'isActive', 'notes', 'createdAt', 'updatedAt'
+               'examDayOpen', 'resultsPublished', 'isActive', 'notes',
+               'createdAt', 'updatedAt'
              ]) &&
              isStrLen(data.title, 1, 140) &&
              isStrLen(data.examDate, 1, 64) &&
              isStrLen(data.venueDetails, 1, 300) &&
              data.registrationOpen is bool &&
+             isOptionalBool(data, 'examDayOpen') &&
              data.resultsPublished is bool &&
              data.isActive is bool &&
              isOptionalStr(data, 'notes', 500) &&
@@ -613,9 +615,73 @@ service cloud.firestore {
             'examinerName', 'gradedAt', 'isPublished', 'feesStatus', 'updatedAt'
           ]) &&
           isValidExamCandidateGradingUpdate(incoming())
+        ) ||
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'resultViewLocked', 'resultViewedAt', 'resultViewedCount', 'updatedAt'
+          ]) &&
+          existing().get('resultViewLocked', false) == false &&
+          existing().status in ['passed', 'failed'] &&
+          isValidExamResultViewLockUpdate(incoming())
         )
       );
       allow delete: if isValidId(candidateId) && isAdmin();
+    }
+
+    // Validation blueprint: Persistent Exam Student Belt Records
+    function isValidExamStudentCreate(data) {
+      return data.keys().hasAll([
+               'phoneKey', 'studentName', 'parentPhone', 'branch',
+               'currentBelt', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'phoneKey', 'studentName', 'parentName', 'parentPhone', 'branch',
+               'schoolName', 'currentBelt', 'lastTargetBelt', 'lastExamId',
+               'lastEventId', 'totalExams', 'createdAt', 'updatedAt'
+             ]) &&
+             isStrLen(data.phoneKey, 7, 20) &&
+             isStrLen(data.studentName, 1, 120) &&
+             isStrLen(data.parentPhone, 5, 24) &&
+             isStrLen(data.branch, 1, 120) &&
+             isStrLen(data.currentBelt, 1, 80) &&
+             data.createdAt is int &&
+             data.updatedAt is int &&
+             isOptionalStr(data, 'parentName', 120) &&
+             isOptionalStr(data, 'schoolName', 160) &&
+             isOptionalStr(data, 'lastTargetBelt', 80) &&
+             isOptionalStr(data, 'lastExamId', 24) &&
+             isOptionalStr(data, 'lastEventId', 128) &&
+             isOptionalNum(data, 'totalExams');
+    }
+
+    function isValidExamStudentPublicUpdate(data) {
+      return isStrLen(data.parentPhone, 5, 24) &&
+             isStrLen(data.branch, 1, 120) &&
+             data.updatedAt is int &&
+             isOptionalStr(data, 'parentName', 120) &&
+             isOptionalStr(data, 'schoolName', 160) &&
+             isOptionalStr(data, 'lastTargetBelt', 80) &&
+             isOptionalStr(data, 'lastExamId', 24) &&
+             isOptionalStr(data, 'lastEventId', 128) &&
+             isOptionalNum(data, 'totalExams');
+    }
+
+    // Persistent Exam Student Belt Records collection
+    match /exam_students/{studentDocId} {
+      allow get: if isValidId(studentDocId);
+      allow list: if true;
+      allow create: if isValidId(studentDocId) && (isAdmin() || isValidExamStudentCreate(incoming()));
+      allow update: if isValidId(studentDocId) && (
+        isAdmin() ||
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'parentName', 'parentPhone', 'branch', 'schoolName',
+            'lastTargetBelt', 'lastExamId', 'lastEventId', 'totalExams', 'updatedAt'
+          ]) &&
+          isValidExamStudentPublicUpdate(incoming())
+        )
+      );
+      allow delete: if isValidId(studentDocId) && isAdmin();
     }
   }
 }

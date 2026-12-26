@@ -95,6 +95,10 @@ function matchesStudentQuery(candidate: any, rawQuery: string): boolean {
 export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: ExamCheckInProps) {
   const [activeTab, setActiveTab] = useState<'checkin' | 'grading'>(initialTab);
 
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
   // Roster & check-in state
   const [searchQuery, setSearchQuery] = useState('');
   const [examsList, setExamsList] = useState<any[]>([]);
@@ -268,12 +272,12 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
 
   // Standalone Badge Roster (EX-001) Examiner State
   const [badgeEvents, setBadgeEvents] = useState<ExamEvent[]>([]);
-  const [badgeEventsLoading, setBadgeEventsLoading] = useState(false);
+  const [badgeEventsLoading, setBadgeEventsLoading] = useState(true);
   const [selectedBadgeEventId, setSelectedBadgeEventId] = useState('');
   const [badgeCandidates, setBadgeCandidates] = useState<ExamCandidate[]>([]);
   const [badgeCandidatesLoading, setBadgeCandidatesLoading] = useState(false);
   const [badgeSearch, setBadgeSearch] = useState('');
-  const [badgeFilter, setBadgeFilter] = useState<'all' | 'present' | 'ungraded' | 'passed' | 'failed'>('all');
+  const [badgeFilter, setBadgeFilter] = useState<'all' | 'present' | 'pending_checkin' | 'ungraded' | 'passed' | 'failed'>('all');
   const [badgeSavingId, setBadgeSavingId] = useState<string | null>(null);
   const [badgeNotice, setBadgeNotice] = useState('');
   const [badgeRemarksDraft, setBadgeRemarksDraft] = useState<Record<string, string>>({});
@@ -701,7 +705,7 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
     }
   };
 
-  // Load Standalone Badge Exam Events & Candidates (bounded getDocs, only when unlocked)
+  // Load Standalone Badge Exam Events & Candidates (bounded getDocs)
   const loadBadgeEvents = async () => {
     setBadgeEventsLoading(true);
     try {
@@ -710,9 +714,15 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
         .map((d) => ({ id: d.id, ...(d.data() as Omit<ExamEvent, 'id'>) }))
         .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
       setBadgeEvents(loaded);
-      const preferred = loaded.find((ev) => ev.isActive) || loaded[0];
+      const preferred =
+        loaded.find((ev) => ev.examDayOpen && ev.isActive) ||
+        loaded.find((ev) => ev.examDayOpen) ||
+        loaded.find((ev) => ev.isActive) ||
+        loaded[0];
       if (preferred) {
-        setSelectedBadgeEventId((prev) => prev || preferred.id);
+        setSelectedBadgeEventId((prev) =>
+          prev && loaded.some((e) => e.id === prev) ? prev : preferred.id
+        );
       }
     } catch (err) {
       console.error('Examiner badge events error:', err);
@@ -720,6 +730,12 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
       setBadgeEventsLoading(false);
     }
   };
+
+  const liveExamDayEvents = useMemo(
+    () => badgeEvents.filter((ev) => ev.examDayOpen === true),
+    [badgeEvents]
+  );
+  const isExamDayOpenForExaminer = liveExamDayEvents.length > 0;
 
   const loadBadgeCandidates = async (eventId: string) => {
     if (!eventId) {
@@ -748,24 +764,25 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
   };
 
   useEffect(() => {
-    if (isExaminerUnlocked && examinerMode === 'badge') {
+    if (activeTab === 'grading' || isExaminerUnlocked) {
       loadBadgeEvents();
     }
-  }, [isExaminerUnlocked, examinerMode]);
+  }, [activeTab, isExaminerUnlocked]);
 
   useEffect(() => {
-    if (isExaminerUnlocked && examinerMode === 'badge' && selectedBadgeEventId) {
+    if (isExaminerUnlocked && isExamDayOpenForExaminer && examinerMode === 'badge' && selectedBadgeEventId) {
       loadBadgeCandidates(selectedBadgeEventId);
     }
-  }, [isExaminerUnlocked, examinerMode, selectedBadgeEventId]);
+  }, [isExaminerUnlocked, isExamDayOpenForExaminer, examinerMode, selectedBadgeEventId]);
 
   const filteredBadgeCandidates = useMemo(() => {
     const raw = badgeSearch.trim();
     const { examId: normalizedQueryId } = raw ? normalizeExamBadgeQuery(raw) : { examId: null };
     const qLower = raw.toLowerCase();
 
-    return badgeCandidates.filter((c) => {
+    const filtered = badgeCandidates.filter((c) => {
       if (badgeFilter === 'present' && c.attendance !== 'present') return false;
+      if (badgeFilter === 'pending_checkin' && c.attendance !== 'unmarked') return false;
       if (badgeFilter === 'ungraded' && c.status !== 'registered') return false;
       if (badgeFilter === 'passed' && c.status !== 'passed') return false;
       if (badgeFilter === 'failed' && c.status !== 'failed') return false;
@@ -778,6 +795,16 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
         c.studentName.toLowerCase().includes(qLower) ||
         c.branch.toLowerCase().includes(qLower)
       );
+    });
+
+    // Present-first sorting for fast mat grading, then badgeNumber ascending
+    const rankAttendance = (att: ExamCandidateAttendance) =>
+      att === 'present' ? 0 : att === 'unmarked' ? 1 : 2;
+
+    return [...filtered].sort((a, b) => {
+      const attDiff = rankAttendance(a.attendance) - rankAttendance(b.attendance);
+      if (attDiff !== 0) return attDiff;
+      return (a.badgeNumber || 0) - (b.badgeNumber || 0);
     });
   }, [badgeCandidates, badgeFilter, badgeSearch]);
 
@@ -815,6 +842,7 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
   const handleBadgeQuickGrade = (c: ExamCandidate, grade: GradeValue) => {
     const status = isPassingGrade(grade) ? 'passed' : 'failed';
     const now = Date.now();
+    // Keep isPublished: false (draft) so CET Result Day Publish controls visibility
     saveBadgeCandidateUpdate(
       c,
       {
@@ -823,9 +851,9 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
         attendance: c.attendance === 'unmarked' ? 'present' : c.attendance,
         examinerName: (examinerName.trim() || 'Sensei Examiner').slice(0, 120),
         gradedAt: now,
-        isPublished: true
+        isPublished: false
       },
-      `${c.examId} saved: Grade ${grade} (${status.toUpperCase()})`
+      `${c.examId} saved draft: Grade ${grade} (${status.toUpperCase()})`
     );
   };
 
@@ -923,43 +951,49 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
       {/* Top Header & Tab Toggle Navigation */}
       <div className="inline-flex items-center space-x-2 bg-[#FF3B3F]/10 border border-[#FF3B3F]/20 px-3 py-1.5 rounded-full mb-3">
         <Sparkles className="w-3.5 h-3.5 text-[#FF3B3F]" />
-        <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-[#FF3B3F]">Belt Examination Hub</span>
+        <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-[#FF3B3F]">
+          {initialTab === 'grading' ? 'Examiner Exam-Day Desk' : 'Belt Examination Hub'}
+        </span>
       </div>
 
       <h1 className="font-title text-2xl sm:text-3xl font-extrabold uppercase tracking-tight text-white mb-2 leading-tight">
-        Lions Karate Examination
+        {initialTab === 'grading' ? 'Examiner Check-In & Grading' : 'Lions Karate Examination'}
       </h1>
-      <p className="text-zinc-500 text-xs max-w-sm mx-auto mb-6">
-        Exam-day attendance check-in for registered exam students and 7-Discipline scoring portal.
+      <p className="text-zinc-500 text-xs max-w-md mx-auto mb-6">
+        {initialTab === 'grading'
+          ? 'Unlocks on Exam Day only. Enter Examiner Name and the authorized Examiner passcode to mark Present and grade registered badge numbers.'
+          : 'Exam-day attendance check-in for registered exam students and Examiner grading portal.'}
       </p>
 
-      {/* Main Mode Toggle Buttons */}
-      <div className="flex justify-center mb-8">
-        <div className="bg-slate-900 border border-zinc-800 p-1.5 rounded-2xl flex items-center space-x-2 shadow-xl">
-          <button
-            onClick={() => setActiveTab('checkin')}
-            className={`px-4 sm:px-6 py-2.5 rounded-xl font-heading text-xs uppercase font-black tracking-wider transition-all flex items-center space-x-2 cursor-pointer ${
-              activeTab === 'checkin'
-                ? 'bg-gradient-to-r from-red-600 to-rose-500 text-white shadow-lg shadow-rose-600/20'
-                : 'text-zinc-400 hover:text-white hover:bg-zinc-850'
-            }`}
-          >
-            <UserCheck className="w-4 h-4" />
-            <span>Attendance Check-In</span>
-          </button>
-          <button
-            onClick={() => setActiveTab('grading')}
-            className={`px-4 sm:px-6 py-2.5 rounded-xl font-heading text-xs uppercase font-black tracking-wider transition-all flex items-center space-x-2 cursor-pointer ${
-              activeTab === 'grading'
-                ? 'bg-gradient-to-r from-yellow-500 to-amber-500 text-slate-950 shadow-lg shadow-yellow-500/20 font-black'
-                : 'text-zinc-400 hover:text-white hover:bg-zinc-850'
-            }`}
-          >
-            <Award className="w-4 h-4" />
-            <span>Examiner Scoring</span>
-          </button>
+      {/* Main Mode Toggle Buttons (shown only when visited via legacy Check-In route) */}
+      {initialTab !== 'grading' && (
+        <div className="flex justify-center mb-8">
+          <div className="bg-slate-900 border border-zinc-800 p-1.5 rounded-2xl flex items-center space-x-2 shadow-xl">
+            <button
+              onClick={() => setActiveTab('checkin')}
+              className={`px-4 sm:px-6 py-2.5 rounded-xl font-heading text-xs uppercase font-black tracking-wider transition-all flex items-center space-x-2 cursor-pointer ${
+                activeTab === 'checkin'
+                  ? 'bg-gradient-to-r from-red-600 to-rose-500 text-white shadow-lg shadow-rose-600/20'
+                  : 'text-zinc-400 hover:text-white hover:bg-zinc-850'
+              }`}
+            >
+              <UserCheck className="w-4 h-4" />
+              <span>Attendance Check-In</span>
+            </button>
+            <button
+              onClick={() => setActiveTab('grading')}
+              className={`px-4 sm:px-6 py-2.5 rounded-xl font-heading text-xs uppercase font-black tracking-wider transition-all flex items-center space-x-2 cursor-pointer ${
+                activeTab === 'grading'
+                  ? 'bg-gradient-to-r from-yellow-500 to-amber-500 text-slate-950 shadow-lg shadow-yellow-500/20 font-black'
+                  : 'text-zinc-400 hover:text-white hover:bg-zinc-850'
+              }`}
+            >
+              <Award className="w-4 h-4" />
+              <span>Examiner Scoring</span>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {activeTab === 'checkin' ? (
         /* TAB 1: EXAM DAY ATTENDANCE CHECK-IN */
@@ -1289,14 +1323,63 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
           )}
         </AnimatePresence>
       ) : (
-        /* TAB 2: EXAMINER SCORING & BULK EVALUATION PORTAL */
+        /* TAB 2: EXAMINER SCORING & EXAM-DAY BADGE DESK */
         <div className="space-y-6 text-left">
-          {!isExaminerUnlocked ? (
+          {badgeEventsLoading ? (
+            <div className="bg-slate-900 border border-zinc-800 rounded-2xl p-10 text-center space-y-3">
+              <RefreshCw className="w-6 h-6 animate-spin text-amber-400 mx-auto" />
+              <p className="text-xs font-mono uppercase tracking-wider text-zinc-400">
+                Checking Exam Day status...
+              </p>
+            </div>
+          ) : !isExamDayOpenForExaminer ? (
+            <motion.div
+              initial={{ opacity: 0, y: 15 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="bg-slate-900 border border-zinc-800 rounded-2xl p-8 text-center space-y-5 shadow-2xl"
+            >
+              <div className="w-14 h-14 rounded-2xl bg-red-500/15 border border-red-500/30 text-red-400 flex items-center justify-center mx-auto">
+                <Lock className="w-7 h-7" />
+              </div>
+              <div className="space-y-2">
+                <h3 className="font-heading font-black text-xl uppercase text-white tracking-wide">
+                  Exam Day Mode is Closed
+                </h3>
+                <p className="text-zinc-400 text-xs max-w-md mx-auto leading-relaxed">
+                  The Examiner portal unlocks strictly on exam day. Sensei needs to turn ON <strong className="text-amber-400">Exam Day LIVE</strong> in Admin → Exam Desk before authorized examiners can sign in.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={loadBadgeEvents}
+                  className="px-5 py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-heading font-black text-xs uppercase tracking-wider rounded-xl inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>Check Again</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onBackToHome}
+                  className="px-5 py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-heading font-black text-xs uppercase tracking-wider rounded-xl cursor-pointer"
+                >
+                  Back to Home
+                </button>
+              </div>
+            </motion.div>
+          ) : !isExaminerUnlocked ? (
             <motion.div
               initial={{ opacity: 0, y: 15 }}
               animate={{ opacity: 1, y: 0 }}
               className="bg-slate-900 border border-zinc-800 rounded-2xl p-6 sm:p-8 space-y-6 shadow-2xl relative overflow-hidden"
             >
+              <div className="flex justify-center">
+                <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-mono uppercase tracking-wider">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  <span>Exam Day LIVE · {liveExamDayEvents[0]?.title}</span>
+                </span>
+              </div>
+
               <div className="w-12 h-12 rounded-2xl bg-yellow-500/10 border border-yellow-500/20 flex items-center justify-center text-yellow-500 mx-auto">
                 <Lock className="w-6 h-6" />
               </div>
@@ -1306,7 +1389,7 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
                   Examiner Login Access
                 </h3>
                 <p className="text-zinc-500 text-xs max-w-sm mx-auto">
-                  Enter your Examiner / Coach Name and Access Password to grade students, add remarks, and set Pass/Fail outcomes.
+                  Enter your Examiner Name and authorized passcode to mark Present and grade today&apos;s badge numbers.
                 </p>
               </div>
 
@@ -1444,10 +1527,10 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-800 pb-3">
                     <div>
                       <h3 className="font-heading font-black text-sm uppercase text-amber-400 tracking-wider">
-                        Exam-Day Badge Grading (<span className="font-mono">EX-001</span>...)
+                        Exam-Day Check-In &amp; Badge Grading (<span className="font-mono">EX-001</span>...)
                       </h3>
                       <p className="text-[11px] text-zinc-400 mt-0.5">
-                        Type the badge number written on the student&apos;s hand or chest tag (e.g. 15) and tap grade. Pass grades auto-unlock PDF certificates.
+                        Step 1: Mark arriving students <strong>Present</strong>. Step 2: Grade Present students (<strong>Present students stay pinned at top</strong>).
                       </p>
                     </div>
                     <button
@@ -1460,16 +1543,15 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
                     </button>
                   </div>
 
-                  {badgeEventsLoading ? (
-                    <div className="py-8 text-center text-xs text-zinc-400">
-                      <RefreshCw className="w-5 h-5 animate-spin text-amber-400 mx-auto mb-2" />
-                      <span>Loading exam events...</span>
-                    </div>
-                  ) : badgeEvents.length === 0 ? (
+                  <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">
+                    <strong>Draft Mode Active:</strong> Grades are saved securely for Admin review. Results remain hidden from parents until Sensei clicks <strong>Publish Results</strong>.
+                  </div>
+
+                  {liveExamDayEvents.length === 0 ? (
                     <div className="py-8 text-center border border-dashed border-zinc-800 rounded-xl space-y-2">
-                      <p className="text-xs text-zinc-300 font-bold">No standalone exam event created yet.</p>
+                      <p className="text-xs text-zinc-300 font-bold">No active Exam Day session found.</p>
                       <p className="text-[11px] text-zinc-500">
-                        Create an exam event in Admin → Exam Desk, or switch to &ldquo;7-Discipline Score&rdquo; above for legacy club exams.
+                        Turn ON Exam Day LIVE in Admin → Exam Desk.
                       </p>
                     </div>
                   ) : (
@@ -1480,9 +1562,9 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
                           onChange={(e) => setSelectedBadgeEventId(e.target.value)}
                           className="bg-slate-950 border border-zinc-800 rounded-xl px-3 py-2.5 text-xs text-white font-semibold"
                         >
-                          {badgeEvents.map((ev) => (
+                          {liveExamDayEvents.map((ev) => (
                             <option key={ev.id} value={ev.id}>
-                              {ev.title} ({ev.examDate}){ev.isActive ? ' ★' : ''}
+                              {ev.title} ({ev.examDate}) · LIVE
                             </option>
                           ))}
                         </select>
@@ -1502,8 +1584,9 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
                       <div className="flex flex-wrap gap-1.5">
                         {(
                           [
-                            ['all', `All (${badgeCandidates.length})`],
-                            ['present', 'Present'],
+                            ['all', `All · Present First (${badgeCandidates.length})`],
+                            ['present', `Present Only (${badgeCandidates.filter((c) => c.attendance === 'present').length})`],
+                            ['pending_checkin', `Pending Check-In (${badgeCandidates.filter((c) => c.attendance === 'unmarked').length})`],
                             ['ungraded', 'Ungraded'],
                             ['passed', 'Passed'],
                             ['failed', 'Failed']

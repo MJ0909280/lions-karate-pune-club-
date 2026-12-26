@@ -289,7 +289,8 @@
         "examDate": { "type": "string", "maxLength": 64, "description": "Scheduled date string" },
         "venueDetails": { "type": "string", "maxLength": 300, "description": "Venue address or dojo hall" },
         "registrationOpen": { "type": "boolean", "description": "Whether public exam registration is open" },
-        "resultsPublished": { "type": "boolean", "description": "Whether results and pass certificates are visible" },
+        "examDayOpen": { "type": "boolean", "description": "Whether the Examiner portal is unlocked for exam-day check-in and grading" },
+        "resultsPublished": { "type": "boolean", "description": "Whether results and pass certificates are visible (CET global result gate)" },
         "isActive": { "type": "boolean", "description": "Whether this is the current active exam event" },
         "notes": { "type": "string", "maxLength": 500, "description": "Optional instructions for students" },
         "createdAt": { "type": "number", "description": "Epoch ms created" },
@@ -323,11 +324,38 @@
         "remarks": { "type": "string", "maxLength": 500, "description": "Examiner or Sensei remarks" },
         "examinerName": { "type": "string", "maxLength": 120, "description": "Name of examiner who graded" },
         "isPublished": { "type": "boolean", "description": "Whether individual result is published" },
+        "resultViewLocked": { "type": "boolean", "description": "Whether parent has used their 1-time result check" },
+        "resultViewedAt": { "type": "number", "description": "Epoch ms when parent viewed the published result" },
+        "resultViewedCount": { "type": "number", "description": "Count of result view lock events" },
         "gradedAt": { "type": "number", "description": "Epoch ms when graded" },
         "createdAt": { "type": "number", "description": "Epoch ms created" },
         "updatedAt": { "type": "number", "description": "Epoch ms updated" }
       },
       "required": ["examId", "badgeNumber", "eventId", "studentName", "branch", "currentBelt", "targetBelt", "status", "attendance", "isPublished", "createdAt", "updatedAt"]
+    },
+    "examStudent": {
+      "title": "ExamStudent",
+      "description": "Persistent backend student belt memory record for auto-suggesting returning exam candidates and tracking current belt rank.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "description": "Deterministic student document ID" },
+        "phoneKey": { "type": "string", "maxLength": 20, "description": "Normalized 10-digit parent mobile key" },
+        "studentName": { "type": "string", "maxLength": 120, "description": "Student full name" },
+        "parentName": { "type": "string", "maxLength": 120, "description": "Parent or guardian name" },
+        "parentPhone": { "type": "string", "maxLength": 24, "description": "Parent phone / WhatsApp number" },
+        "branch": { "type": "string", "maxLength": 120, "description": "Dojo branch or center" },
+        "schoolName": { "type": "string", "maxLength": 160, "description": "Optional school name" },
+        "currentBelt": { "type": "string", "maxLength": 80, "description": "Verified current belt stored on backend" },
+        "lastTargetBelt": { "type": "string", "maxLength": 80, "description": "Most recent target belt attempted" },
+        "lastExamId": { "type": "string", "maxLength": 24, "description": "Most recent temporary Exam ID" },
+        "lastEventId": { "type": "string", "maxLength": 128, "description": "Most recent exam event ID" },
+        "lastGrade": { "type": "string", "maxLength": 16, "description": "Most recent awarded grade" },
+        "lastStatus": { "type": "string", "enum": ["registered", "passed", "failed"], "description": "Most recent exam status" },
+        "totalExams": { "type": "number", "description": "Total belt exams registered" },
+        "createdAt": { "type": "number", "description": "Epoch ms created" },
+        "updatedAt": { "type": "number", "description": "Epoch ms updated" }
+      },
+      "required": ["phoneKey", "studentName", "parentPhone", "branch", "currentBelt", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -398,6 +426,10 @@
     "/exam_candidates/{candidateId}": {
       "schema": "examCandidate",
       "description": "Store standalone belt exam registrations, attendance, grades, and pass certificate eligibility."
+    },
+    "/exam_students/{studentDocId}": {
+      "schema": "examStudent",
+      "description": "Store persistent returning exam student profiles and current belt ranks for auto-suggestion."
     }
   }
 }

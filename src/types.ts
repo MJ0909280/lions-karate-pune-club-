@@ -603,6 +603,7 @@ export interface ExamEvent {
   examDate: string;
   venueDetails: string;
   registrationOpen: boolean;
+  examDayOpen?: boolean;
   resultsPublished: boolean;
   isActive: boolean;
   notes?: string;
@@ -632,9 +633,51 @@ export interface ExamCandidate {
   remarks?: string;
   examinerName?: string;
   isPublished: boolean;
+  resultViewLocked?: boolean;
+  resultViewedAt?: number;
+  resultViewedCount?: number;
   gradedAt?: number;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface ExamStudentRecord {
+  id: string; // stu_<phoneKey>_<nameSlug>
+  phoneKey: string; // normalized last 10 digits
+  studentName: string;
+  parentName?: string;
+  parentPhone: string;
+  branch: string;
+  schoolName?: string;
+  currentBelt: string;
+  lastTargetBelt?: string;
+  lastExamId?: string;
+  lastEventId?: string;
+  lastGrade?: string;
+  lastStatus?: ExamCandidateStatus;
+  totalExams?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export function normalizePhoneKey10(phone?: string | null): string {
+  const digits = (phone || '').replace(/\D/g, '');
+  if (digits.length > 10) {
+    return digits.slice(-10);
+  }
+  return digits;
+}
+
+export function buildExamStudentDocId(phoneKey: string, studentName: string): string {
+  const safePhone = (phoneKey || '0000000000').replace(/[^a-zA-Z0-9]/g, '').slice(-12) || '0';
+  const nameSlug =
+    studentName
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 64) || 'student';
+  return `stu_${safePhone}_${nameSlug}`.slice(0, 120);
 }
 
 export const PASSING_GRADES: GradeValue[] = ['A+', 'A', 'B+', 'B', 'C'];
