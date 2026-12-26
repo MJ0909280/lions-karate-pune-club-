@@ -82,7 +82,17 @@ export default function handler(req: any, res: any) {
   }
 
   const rawPasscode = typeof body?.passcode === 'string' ? body.passcode.trim().toUpperCase() : '';
-  if (!rawPasscode || rawPasscode.length > 64 || !timingSafeHexCompare(sha256Hex(rawPasscode), getExpectedExaminerHash())) {
+  const envExaminer = process.env.EXAMINER_PASSCODE;
+  let isAuthorized = false;
+  if (rawPasscode && rawPasscode.length <= 64) {
+    const providedHash = sha256Hex(rawPasscode);
+    isAuthorized = isRealSecret(envExaminer)
+      ? timingSafeHexCompare(providedHash, sha256Hex(envExaminer.trim().toUpperCase()))
+      : (timingSafeHexCompare(providedHash, DEFAULT_COACH_HASH) ||
+         timingSafeHexCompare(providedHash, DEFAULT_EXAMINER_HASH));
+  }
+
+  if (!isAuthorized) {
     if (!entry || now > entry.resetAt) {
       attempts.set(ip, { count: 1, resetAt: now + 10 * 60 * 1000 });
     } else {

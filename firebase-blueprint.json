@@ -278,6 +278,56 @@
         "updatedAt": { "type": "number", "description": "Timestamp updated (ms)" }
       },
       "required": ["authorName", "studentContext", "branchArea", "rating", "reviewText", "isPublished", "isFeatured", "createdAt"]
+    },
+    "examEvent": {
+      "title": "ExamEvent",
+      "description": "Standalone monthly belt exam event with independent registration and result publish controls.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "description": "Unique event ID" },
+        "title": { "type": "string", "maxLength": 140, "description": "Event title e.g. January 2027 Belt Grading Exam" },
+        "examDate": { "type": "string", "maxLength": 64, "description": "Scheduled date string" },
+        "venueDetails": { "type": "string", "maxLength": 300, "description": "Venue address or dojo hall" },
+        "registrationOpen": { "type": "boolean", "description": "Whether public exam registration is open" },
+        "resultsPublished": { "type": "boolean", "description": "Whether results and pass certificates are visible" },
+        "isActive": { "type": "boolean", "description": "Whether this is the current active exam event" },
+        "notes": { "type": "string", "maxLength": 500, "description": "Optional instructions for students" },
+        "createdAt": { "type": "number", "description": "Epoch ms created" },
+        "updatedAt": { "type": "number", "description": "Epoch ms updated" }
+      },
+      "required": ["title", "examDate", "venueDetails", "registrationOpen", "resultsPublished", "isActive", "createdAt", "updatedAt"]
+    },
+    "examCandidate": {
+      "title": "ExamCandidate",
+      "description": "Standalone belt exam candidate record keyed by temporary badge Exam ID (EX-001, EX-002...).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "description": "Firestore document ID" },
+        "examId": { "type": "string", "maxLength": 24, "pattern": "^EX-[0-9]{3,5}$", "description": "Temporary Badge Exam ID e.g. EX-001" },
+        "badgeNumber": { "type": "number", "description": "Numeric hand/badge serial e.g. 1, 2, 15" },
+        "eventId": { "type": "string", "maxLength": 128, "description": "Reference to exam_events document" },
+        "examTitle": { "type": "string", "maxLength": 140, "description": "Snapshot of exam title" },
+        "examDate": { "type": "string", "maxLength": 64, "description": "Snapshot of exam date" },
+        "venueDetails": { "type": "string", "maxLength": 300, "description": "Snapshot of exam venue" },
+        "studentName": { "type": "string", "maxLength": 120, "description": "Candidate full name" },
+        "parentName": { "type": "string", "maxLength": 120, "description": "Parent or guardian name" },
+        "parentPhone": { "type": "string", "maxLength": 24, "description": "Parent phone / WhatsApp" },
+        "branch": { "type": "string", "maxLength": 120, "description": "Dojo branch or center" },
+        "schoolName": { "type": "string", "maxLength": 160, "description": "Optional school name for certificate printing" },
+        "currentBelt": { "type": "string", "maxLength": 80, "description": "Current belt rank" },
+        "targetBelt": { "type": "string", "maxLength": 80, "description": "Belt rank testing for" },
+        "feesStatus": { "type": "string", "maxLength": 32, "description": "Paid or Pay at Dojo" },
+        "attendance": { "type": "string", "enum": ["unmarked", "present", "absent"], "description": "Exam day attendance status" },
+        "grade": { "type": "string", "enum": ["A+", "A", "B+", "B", "C", "F", ""], "description": "Awarded grade" },
+        "status": { "type": "string", "enum": ["registered", "passed", "failed"], "description": "Grading result status" },
+        "remarks": { "type": "string", "maxLength": 500, "description": "Examiner or Sensei remarks" },
+        "examinerName": { "type": "string", "maxLength": 120, "description": "Name of examiner who graded" },
+        "isPublished": { "type": "boolean", "description": "Whether individual result is published" },
+        "gradedAt": { "type": "number", "description": "Epoch ms when graded" },
+        "createdAt": { "type": "number", "description": "Epoch ms created" },
+        "updatedAt": { "type": "number", "description": "Epoch ms updated" }
+      },
+      "required": ["examId", "badgeNumber", "eventId", "studentName", "branch", "currentBelt", "targetBelt", "status", "attendance", "isPublished", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -340,6 +390,14 @@
     "/parent_reviews/{reviewId}": {
       "schema": "parentReview",
       "description": "Store admin-editable parent reviews and testimonials."
+    },
+    "/exam_events/{eventId}": {
+      "schema": "examEvent",
+      "description": "Store standalone monthly belt exam event sessions."
+    },
+    "/exam_candidates/{candidateId}": {
+      "schema": "examCandidate",
+      "description": "Store standalone belt exam registrations, attendance, grades, and pass certificate eligibility."
     }
   }
 }

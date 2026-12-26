@@ -14,6 +14,7 @@ import AdmissionForm from './components/AdmissionForm';
 import IDCard from './components/IDCard';
 import AdminPanel from './components/AdminPanel';
 import StudentPortal from './components/StudentPortal';
+import BeltExamPortal from './components/BeltExamPortal';
 import ExamCheckIn from './components/ExamCheckIn';
 import CoachPortal from './components/CoachPortal';
 import TrailerOverlay from './components/TrailerOverlay';
@@ -39,6 +40,7 @@ type ViewType =
   | 'success'
   | 'admin'
   | 'student-portal'
+  | 'belt-exam'
   | 'checkin'
   | 'examiner-scoring'
   | 'coach';
@@ -49,6 +51,8 @@ export default function App() {
   const [showTrailer, setShowTrailer] = useState<boolean>(false);
   const [selectedBatchText, setSelectedBatchText] = useState('');
   const [studentPortalTab, setStudentPortalTab] = useState<'progress' | 'exam' | 'attendance'>('progress');
+  const [beltExamMode, setBeltExamMode] = useState<'register' | 'result'>('register');
+  const [urlExamId, setUrlExamId] = useState<string>('');
 
   const [successDocId, setSuccessDocId] = useState('');
   const [successAdmission, setSuccessAdmission] = useState<Admission | null>(null);
@@ -96,8 +100,11 @@ export default function App() {
       } else if (hash.startsWith('#belt-exam')) {
         setShowTrailer(false);
         setActiveArea(null);
-        setView('student-portal');
-        setStudentPortalTab('exam');
+        const targetExamId = (hashParams.get('examId') || urlParams.get('examId') || '').trim();
+        const requestedMode = hashParams.get('mode') || urlParams.get('mode') || '';
+        setUrlExamId(targetExamId);
+        setBeltExamMode(targetExamId || requestedMode === 'result' ? 'result' : 'register');
+        setView('belt-exam');
       } else if (hash.startsWith('#attendance')) {
         setShowTrailer(false);
         setActiveArea(null);
@@ -231,8 +238,10 @@ export default function App() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (nextView === 'belt-exam') {
       setActiveArea(null);
-      setStudentPortalTab('exam');
+      setUrlExamId('');
+      setBeltExamMode('register');
       window.location.hash = 'belt-exam';
+      setView('belt-exam');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (nextView === 'coach') {
       setActiveArea(null);
@@ -304,6 +313,13 @@ export default function App() {
           title="Student Progress & Belt Exam Portal | Lions Karate Club Pune"
           description="Check belt progress, register for upcoming belt exams, and view official examination results."
           pagePath="/#student-portal"
+        />
+      )}
+      {view === 'belt-exam' && (
+        <SEOConfig
+          title="Belt Exam Registration & Results | Lions Karate Club Pune"
+          description="Register for the upcoming Karate Belt Exam to get your temporary badge ID (EX-001) or look up your result and pass certificate PDF."
+          pagePath="/#belt-exam"
         />
       )}
 
@@ -434,6 +450,26 @@ export default function App() {
               initialTab={studentPortalTab}
               initialStudentId={urlStudentId || undefined}
               onNavigate={(v) => navigateTo(v)}
+            />
+          </div>
+        </main>
+      )}
+
+      {/* VIEW 5B: STANDALONE BELT EXAM REGISTRATION & RESULTS */}
+      {view === 'belt-exam' && (
+        <main className="flex-grow pt-28 pb-20 px-4 sm:px-6 lg:px-8">
+          <div className="max-w-4xl mx-auto space-y-6">
+            <button
+              type="button"
+              onClick={() => navigateTo('home')}
+              className="inline-flex items-center gap-2 text-xs font-heading font-bold uppercase tracking-wider text-zinc-400 hover:text-white transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back to Home</span>
+            </button>
+            <BeltExamPortal
+              initialMode={beltExamMode}
+              initialExamId={urlExamId}
             />
           </div>
         </main>

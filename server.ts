@@ -225,9 +225,13 @@ app.post('/api/auth/verify-examiner', (req: Request, res: Response) => {
   }
 
   const providedHash = sha256Hex(rawPasscode);
-  const expectedHash = getExpectedExaminerHash();
+  const envExaminer = process.env.EXAMINER_PASSCODE;
+  const isAuthorized = isRealSecret(envExaminer)
+    ? timingSafeHexCompare(providedHash, sha256Hex(envExaminer.trim().toUpperCase()))
+    : (timingSafeHexCompare(providedHash, DEFAULT_COACH_HASH) ||
+       timingSafeHexCompare(providedHash, DEFAULT_EXAMINER_HASH));
 
-  if (!timingSafeHexCompare(providedHash, expectedHash)) {
+  if (!isAuthorized) {
     recordFailedAttempt(rateKey);
     return res.status(401).json({
       authenticated: false,

@@ -594,4 +594,78 @@ export const DEFAULT_PARENT_REVIEWS: ParentReview[] = [
   }
 ];
 
+export type ExamCandidateAttendance = 'unmarked' | 'present' | 'absent';
+export type ExamCandidateStatus = 'registered' | 'passed' | 'failed';
 
+export interface ExamEvent {
+  id: string;
+  title: string;
+  examDate: string;
+  venueDetails: string;
+  registrationOpen: boolean;
+  resultsPublished: boolean;
+  isActive: boolean;
+  notes?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ExamCandidate {
+  id: string; // Firestore document ID: <eventKey>__EX-001
+  examId: string; // Temporary badge ID: EX-001
+  badgeNumber: number; // Numeric hand/badge serial: 1, 2, 15...
+  eventId: string;
+  examTitle?: string;
+  examDate?: string;
+  venueDetails?: string;
+  studentName: string;
+  parentName?: string;
+  parentPhone?: string;
+  branch: string;
+  schoolName?: string;
+  currentBelt: string;
+  targetBelt: string;
+  feesStatus?: string;
+  attendance: ExamCandidateAttendance;
+  grade?: GradeValue | '';
+  status: ExamCandidateStatus;
+  remarks?: string;
+  examinerName?: string;
+  isPublished: boolean;
+  gradedAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export const PASSING_GRADES: GradeValue[] = ['A+', 'A', 'B+', 'B', 'C'];
+
+export function isPassingGrade(grade?: string | null): boolean {
+  if (!grade) return false;
+  return PASSING_GRADES.includes(grade.trim().toUpperCase() as GradeValue);
+}
+
+export function formatBadgeExamId(badgeNumber: number): string {
+  const safeNum = Math.max(1, Math.floor(badgeNumber));
+  return `EX-${String(safeNum).padStart(3, '0')}`;
+}
+
+export function normalizeExamBadgeQuery(rawInput: string): {
+  examId: string | null;
+  badgeNumber: number | null;
+} {
+  const cleaned = rawInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!cleaned) return { examId: null, badgeNumber: null };
+
+  const digitsOnly = cleaned.replace(/^EX/, '').replace(/\D/g, '');
+  if (!digitsOnly) return { examId: null, badgeNumber: null };
+
+  const parsed = parseInt(digitsOnly, 10);
+  if (isNaN(parsed) || parsed < 1 || parsed > 99999) {
+    return { examId: null, badgeNumber: null };
+  }
+
+  return {
+    examId: formatBadgeExamId(parsed),
+    badgeNumber: parsed
+  };
+}

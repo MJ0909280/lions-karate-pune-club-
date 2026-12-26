@@ -167,7 +167,7 @@ export default function Navbar({ currentView, studentPortalTab, onNavigate }: Na
             type="button"
             onClick={() => onNavigate('belt-exam')}
             className={`flex items-center gap-1 cursor-pointer transition-colors ${
-              currentView === 'student-portal' && studentPortalTab === 'exam'
+              currentView === 'belt-exam' || (currentView === 'student-portal' && studentPortalTab === 'exam')
                 ? 'text-yellow-500'
                 : 'text-zinc-300 hover:text-white'
             }`}

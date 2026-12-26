@@ -180,3 +180,32 @@ export async function generateSequentialStudentId(): Promise<string> {
   }
 }
 
+/**
+ * Generates an atomic, sequential Temporary Exam Badge ID (e.g. EX-001, EX-002)
+ * scoped to a specific exam event using a Firestore transaction counter.
+ * Ensures two parents submitting simultaneously never collide.
+ */
+export async function generateTemporaryExamId(eventId: string): Promise<{
+  examId: string;
+  badgeNumber: number;
+  docId: string;
+}> {
+  const safeEventKey = eventId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'default';
+  const counterDocRef = doc(db, 'settings', `counters_exam_${safeEventKey}`);
+
+  const badgeNumber = await runTransaction(db, async (transaction) => {
+    const snap = await transaction.get(counterDocRef);
+    const currentSerial = snap.exists() ? Number(snap.data()?.lastSerial) || 0 : 0;
+    const nextSerial = currentSerial + 1;
+    transaction.set(
+      counterDocRef,
+      { lastSerial: nextSerial, updatedAt: Date.now() },
+      { merge: true }
+    );
+    return nextSerial;
+  });
+
+  const examId = `EX-${String(badgeNumber).padStart(3, '0')}`;
+  const docId = `${safeEventKey}__${examId}`;
+  return { examId, badgeNumber, docId };
+}

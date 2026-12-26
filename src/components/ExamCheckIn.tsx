@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { collection, onSnapshot, doc, setDoc, updateDoc, query, where } from 'firebase/firestore';
+import { collection, onSnapshot, doc, setDoc, updateDoc, query, where, getDocs, limit } from 'firebase/firestore';
 import { db } from '../firebase';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -18,9 +18,19 @@ import {
   CheckSquare,
   Square,
   X,
-  RefreshCw
+  RefreshCw,
+  ClipboardCheck
 } from 'lucide-react';
-import { DisciplineGrades, GradeValue, calculateOverallGrade } from '../types';
+import {
+  DisciplineGrades,
+  ExamCandidate,
+  ExamCandidateAttendance,
+  ExamEvent,
+  GradeValue,
+  calculateOverallGrade,
+  isPassingGrade,
+  normalizeExamBadgeQuery
+} from '../types';
 
 interface ExamCheckInProps {
   onBackToHome: () => void;
@@ -245,9 +255,9 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
     return () => { active = false; };
   }, []);
 
-  // Examiner Single & Bulk Grading State
+  // Examiner Single, Badge Desk & Bulk Grading State
   const [gradingSearch, setGradingSearch] = useState('');
-  const [examinerMode, setExaminerMode] = useState<'single' | 'bulk'>('single');
+  const [examinerMode, setExaminerMode] = useState<'badge' | 'single' | 'bulk'>('badge');
   const [selectedGradingStudent, setSelectedGradingStudent] = useState<any | null>(null);
   const [gradesInput, setGradesInput] = useState<DisciplineGrades>({});
   const [gradingStatusOverride, setGradingStatusOverride] = useState<'auto' | 'passed' | 'failed'>('auto');
@@ -255,6 +265,18 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
   const [publishOnSave, setPublishOnSave] = useState(true);
   const [gradeSaveSuccess, setGradeSaveSuccess] = useState(false);
   const [gradeSaveError, setGradeSaveError] = useState('');
+
+  // Standalone Badge Roster (EX-001) Examiner State
+  const [badgeEvents, setBadgeEvents] = useState<ExamEvent[]>([]);
+  const [badgeEventsLoading, setBadgeEventsLoading] = useState(false);
+  const [selectedBadgeEventId, setSelectedBadgeEventId] = useState('');
+  const [badgeCandidates, setBadgeCandidates] = useState<ExamCandidate[]>([]);
+  const [badgeCandidatesLoading, setBadgeCandidatesLoading] = useState(false);
+  const [badgeSearch, setBadgeSearch] = useState('');
+  const [badgeFilter, setBadgeFilter] = useState<'all' | 'present' | 'ungraded' | 'passed' | 'failed'>('all');
+  const [badgeSavingId, setBadgeSavingId] = useState<string | null>(null);
+  const [badgeNotice, setBadgeNotice] = useState('');
+  const [badgeRemarksDraft, setBadgeRemarksDraft] = useState<Record<string, string>>({});
 
   // Examiner Bulk Grading State
   const [bulkSelectedIds, setBulkSelectedIds] = useState<string[]>([]);
@@ -677,6 +699,134 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
     } finally {
       setBulkSaving(false);
     }
+  };
+
+  // Load Standalone Badge Exam Events & Candidates (bounded getDocs, only when unlocked)
+  const loadBadgeEvents = async () => {
+    setBadgeEventsLoading(true);
+    try {
+      const snap = await getDocs(query(collection(db, 'exam_events'), limit(25)));
+      const loaded: ExamEvent[] = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<ExamEvent, 'id'>) }))
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      setBadgeEvents(loaded);
+      const preferred = loaded.find((ev) => ev.isActive) || loaded[0];
+      if (preferred) {
+        setSelectedBadgeEventId((prev) => prev || preferred.id);
+      }
+    } catch (err) {
+      console.error('Examiner badge events error:', err);
+    } finally {
+      setBadgeEventsLoading(false);
+    }
+  };
+
+  const loadBadgeCandidates = async (eventId: string) => {
+    if (!eventId) {
+      setBadgeCandidates([]);
+      return;
+    }
+    setBadgeCandidatesLoading(true);
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'exam_candidates'), where('eventId', '==', eventId), limit(250))
+      );
+      const loaded: ExamCandidate[] = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<ExamCandidate, 'id'>) }))
+        .sort((a, b) => (a.badgeNumber || 0) - (b.badgeNumber || 0));
+      setBadgeCandidates(loaded);
+      const drafts: Record<string, string> = {};
+      loaded.forEach((c) => {
+        drafts[c.id] = c.remarks || '';
+      });
+      setBadgeRemarksDraft(drafts);
+    } catch (err) {
+      console.error('Examiner badge candidates error:', err);
+    } finally {
+      setBadgeCandidatesLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isExaminerUnlocked && examinerMode === 'badge') {
+      loadBadgeEvents();
+    }
+  }, [isExaminerUnlocked, examinerMode]);
+
+  useEffect(() => {
+    if (isExaminerUnlocked && examinerMode === 'badge' && selectedBadgeEventId) {
+      loadBadgeCandidates(selectedBadgeEventId);
+    }
+  }, [isExaminerUnlocked, examinerMode, selectedBadgeEventId]);
+
+  const filteredBadgeCandidates = useMemo(() => {
+    const raw = badgeSearch.trim();
+    const { examId: normalizedQueryId } = raw ? normalizeExamBadgeQuery(raw) : { examId: null };
+    const qLower = raw.toLowerCase();
+
+    return badgeCandidates.filter((c) => {
+      if (badgeFilter === 'present' && c.attendance !== 'present') return false;
+      if (badgeFilter === 'ungraded' && c.status !== 'registered') return false;
+      if (badgeFilter === 'passed' && c.status !== 'passed') return false;
+      if (badgeFilter === 'failed' && c.status !== 'failed') return false;
+
+      if (!raw) return true;
+      if (normalizedQueryId && c.examId.toUpperCase() === normalizedQueryId) return true;
+      return (
+        c.examId.toLowerCase().includes(qLower) ||
+        String(c.badgeNumber).includes(qLower) ||
+        c.studentName.toLowerCase().includes(qLower) ||
+        c.branch.toLowerCase().includes(qLower)
+      );
+    });
+  }, [badgeCandidates, badgeFilter, badgeSearch]);
+
+  const saveBadgeCandidateUpdate = async (
+    candidate: ExamCandidate,
+    patch: Partial<Pick<ExamCandidate, 'attendance' | 'grade' | 'status' | 'remarks' | 'examinerName' | 'gradedAt' | 'isPublished'>>,
+    notice: string
+  ) => {
+    setBadgeSavingId(candidate.id);
+    setGradeSaveError('');
+    try {
+      const now = Date.now();
+      const payload = {
+        ...patch,
+        updatedAt: now
+      };
+      await updateDoc(doc(db, 'exam_candidates', candidate.id), payload);
+      setBadgeCandidates((prev) =>
+        prev.map((c) => (c.id === candidate.id ? { ...c, ...payload } : c))
+      );
+      setBadgeNotice(notice);
+      setTimeout(() => setBadgeNotice(''), 3000);
+    } catch (err) {
+      console.error('Failed updating exam candidate:', err);
+      setGradeSaveError(`Could not save ${candidate.examId}. Please retry.`);
+    } finally {
+      setBadgeSavingId(null);
+    }
+  };
+
+  const handleBadgeAttendance = (c: ExamCandidate, attendance: ExamCandidateAttendance) => {
+    saveBadgeCandidateUpdate(c, { attendance }, `${c.examId} marked ${attendance.toUpperCase()}`);
+  };
+
+  const handleBadgeQuickGrade = (c: ExamCandidate, grade: GradeValue) => {
+    const status = isPassingGrade(grade) ? 'passed' : 'failed';
+    const now = Date.now();
+    saveBadgeCandidateUpdate(
+      c,
+      {
+        grade,
+        status,
+        attendance: c.attendance === 'unmarked' ? 'present' : c.attendance,
+        examinerName: (examinerName.trim() || 'Sensei Examiner').slice(0, 120),
+        gradedAt: now,
+        isPublished: true
+      },
+      `${c.examId} saved: Grade ${grade} (${status.toUpperCase()})`
+    );
   };
 
   return (
@@ -1184,7 +1334,10 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
                       type={showExaminerPin ? 'text' : 'password'}
                       required
                       autoComplete="new-password"
-                      placeholder="Enter examiner access password"
+                      autoCapitalize="characters"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      placeholder="Enter Sensei / Examiner passcode"
                       value={examinerPin}
                       onChange={(e) => setExaminerPin(e.target.value)}
                       className="w-full bg-slate-950 border border-zinc-800 text-sm font-mono text-white pl-3 pr-10 py-3 rounded-xl focus:outline-none focus:border-yellow-500 tracking-widest text-center placeholder:text-zinc-600 placeholder:normal-case placeholder:tracking-normal"
@@ -1232,7 +1385,22 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExaminerMode('badge');
+                      setSelectedGradingStudent(null);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-[10px] font-heading font-black uppercase tracking-wider border cursor-pointer flex items-center gap-1 ${
+                      examinerMode === 'badge'
+                        ? 'bg-amber-500 text-slate-950 border-amber-400'
+                        : 'bg-slate-950 text-zinc-400 border-zinc-800 hover:text-white'
+                    }`}
+                  >
+                    <ClipboardCheck className="w-3.5 h-3.5" />
+                    <span>Badge Desk (EX-ID)</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -1245,7 +1413,7 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
                         : 'bg-slate-950 text-zinc-400 border-zinc-800 hover:text-white'
                     }`}
                   >
-                    Single Score
+                    7-Discipline Score
                   </button>
                   <button
                     type="button"
@@ -1270,7 +1438,208 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
                 </div>
               </div>
 
-              {examinerMode === 'bulk' ? (
+              {examinerMode === 'badge' ? (
+                /* EXAMINER TEMPORARY BADGE ID GRADING DESK (EX-001...) */
+                <div className="bg-slate-900 border border-amber-500/30 p-5 rounded-2xl space-y-4 shadow-xl">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-800 pb-3">
+                    <div>
+                      <h3 className="font-heading font-black text-sm uppercase text-amber-400 tracking-wider">
+                        Exam-Day Badge Grading (<span className="font-mono">EX-001</span>...)
+                      </h3>
+                      <p className="text-[11px] text-zinc-400 mt-0.5">
+                        Type the badge number written on the student&apos;s hand or chest tag (e.g. 15) and tap grade. Pass grades auto-unlock PDF certificates.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => selectedBadgeEventId && loadBadgeCandidates(selectedBadgeEventId)}
+                      className="px-3 py-1.5 rounded-lg bg-slate-950 border border-zinc-800 text-xs text-zinc-300 hover:text-white inline-flex items-center gap-1.5 cursor-pointer self-start"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${badgeCandidatesLoading ? 'animate-spin' : ''}`} />
+                      <span>Refresh</span>
+                    </button>
+                  </div>
+
+                  {badgeEventsLoading ? (
+                    <div className="py-8 text-center text-xs text-zinc-400">
+                      <RefreshCw className="w-5 h-5 animate-spin text-amber-400 mx-auto mb-2" />
+                      <span>Loading exam events...</span>
+                    </div>
+                  ) : badgeEvents.length === 0 ? (
+                    <div className="py-8 text-center border border-dashed border-zinc-800 rounded-xl space-y-2">
+                      <p className="text-xs text-zinc-300 font-bold">No standalone exam event created yet.</p>
+                      <p className="text-[11px] text-zinc-500">
+                        Create an exam event in Admin → Exam Desk, or switch to &ldquo;7-Discipline Score&rdquo; above for legacy club exams.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <select
+                          value={selectedBadgeEventId}
+                          onChange={(e) => setSelectedBadgeEventId(e.target.value)}
+                          className="bg-slate-950 border border-zinc-800 rounded-xl px-3 py-2.5 text-xs text-white font-semibold"
+                        >
+                          {badgeEvents.map((ev) => (
+                            <option key={ev.id} value={ev.id}>
+                              {ev.title} ({ev.examDate}){ev.isActive ? ' ★' : ''}
+                            </option>
+                          ))}
+                        </select>
+
+                        <div className="relative">
+                          <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={badgeSearch}
+                            onChange={(e) => setBadgeSearch(e.target.value)}
+                            placeholder="Badge # (e.g. 15) or Name..."
+                            className="w-full bg-slate-950 border border-zinc-800 focus:border-amber-500 rounded-xl pl-9 pr-3 py-2.5 text-xs text-white placeholder:text-zinc-600 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            ['all', `All (${badgeCandidates.length})`],
+                            ['present', 'Present'],
+                            ['ungraded', 'Ungraded'],
+                            ['passed', 'Passed'],
+                            ['failed', 'Failed']
+                          ] as const
+                        ).map(([k, lbl]) => (
+                          <button
+                            key={k}
+                            type="button"
+                            onClick={() => setBadgeFilter(k)}
+                            className={`px-2.5 py-1 rounded-lg text-[10px] font-heading font-black uppercase border cursor-pointer ${
+                              badgeFilter === k
+                                ? 'bg-amber-500 text-slate-950 border-amber-400'
+                                : 'bg-slate-950 text-zinc-400 border-zinc-800'
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+
+                      {badgeNotice && (
+                        <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-300 font-bold text-center">
+                          ✓ {badgeNotice}
+                        </div>
+                      )}
+                      {gradeSaveError && (
+                        <div className="p-2.5 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-400 text-center">
+                          {gradeSaveError}
+                        </div>
+                      )}
+
+                      {badgeCandidatesLoading ? (
+                        <div className="py-8 text-center text-xs text-zinc-400">
+                          <RefreshCw className="w-5 h-5 animate-spin text-amber-400 mx-auto mb-2" />
+                          <span>Loading registered badges...</span>
+                        </div>
+                      ) : filteredBadgeCandidates.length === 0 ? (
+                        <div className="py-8 text-center border border-dashed border-zinc-800 rounded-xl text-xs text-zinc-500">
+                          No candidates matching this filter.
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5 max-h-[540px] overflow-y-auto pr-1">
+                          {filteredBadgeCandidates.map((cand) => {
+                            const saving = badgeSavingId === cand.id;
+                            return (
+                              <div
+                                key={cand.id}
+                                className="bg-slate-950 border border-zinc-800 rounded-xl p-3.5 space-y-3"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <span className="font-mono tabular-nums text-sm font-black px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-400 shrink-0">
+                                      {cand.examId}
+                                    </span>
+                                    <div className="min-w-0">
+                                      <p className="font-heading font-black text-xs text-white uppercase truncate">
+                                        {cand.studentName}
+                                      </p>
+                                      <p className="text-[10px] text-zinc-400 truncate">
+                                        {cand.currentBelt} → <strong className="text-amber-300">{cand.targetBelt}</strong>
+                                      </p>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={saving}
+                                      onClick={() => handleBadgeAttendance(cand, 'present')}
+                                      className={`px-2.5 py-1 rounded-lg text-[10px] font-heading font-black uppercase border cursor-pointer ${
+                                        cand.attendance === 'present'
+                                          ? 'bg-emerald-600 text-white border-emerald-500'
+                                          : 'bg-zinc-900 text-zinc-400 border-zinc-800'
+                                      }`}
+                                    >
+                                      Present
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={saving}
+                                      onClick={() => handleBadgeAttendance(cand, 'absent')}
+                                      className={`px-2.5 py-1 rounded-lg text-[10px] font-heading font-black uppercase border cursor-pointer ${
+                                        cand.attendance === 'absent'
+                                          ? 'bg-red-600 text-white border-red-500'
+                                          : 'bg-zinc-900 text-zinc-400 border-zinc-800'
+                                      }`}
+                                    >
+                                      Absent
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {GRADE_OPTIONS.map((g) => (
+                                    <button
+                                      key={g}
+                                      type="button"
+                                      disabled={saving}
+                                      onClick={() => handleBadgeQuickGrade(cand, g)}
+                                      className={`px-2.5 py-1.5 rounded-lg text-xs font-mono font-black border cursor-pointer ${
+                                        cand.grade === g
+                                          ? g === 'F'
+                                            ? 'bg-red-600 text-white border-red-400'
+                                            : 'bg-amber-500 text-slate-950 border-amber-300'
+                                          : 'bg-black text-zinc-300 border-zinc-800 hover:border-amber-500/40'
+                                      }`}
+                                    >
+                                      {g}
+                                    </button>
+                                  ))}
+                                  <input
+                                    type="text"
+                                    maxLength={500}
+                                    value={badgeRemarksDraft[cand.id] ?? ''}
+                                    onChange={(e) =>
+                                      setBadgeRemarksDraft((prev) => ({ ...prev, [cand.id]: e.target.value }))
+                                    }
+                                    onBlur={() => {
+                                      const val = (badgeRemarksDraft[cand.id] || '').trim().slice(0, 500);
+                                      if (val !== (cand.remarks || '')) {
+                                        saveBadgeCandidateUpdate(cand, { remarks: val }, `Remarks saved for ${cand.examId}`);
+                                      }
+                                    }}
+                                    placeholder="Remarks (optional)..."
+                                    className="flex-1 min-w-[140px] bg-black border border-zinc-800 rounded-lg px-2.5 py-1.5 text-[11px] text-white placeholder:text-zinc-600"
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              ) : examinerMode === 'bulk' ? (
                 /* EXAMINER BULK PASS / FAIL & REMARKS PANEL */
                 <form onSubmit={handleBulkExaminerSubmit} className="bg-slate-900 border border-amber-500/30 p-5 rounded-2xl space-y-4 shadow-xl">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-3">

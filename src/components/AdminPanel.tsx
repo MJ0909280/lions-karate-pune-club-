@@ -32,6 +32,7 @@ import SEOVisibilityConsole from './SEOVisibilityConsole';
 import AdminAchievementsTab from './AdminAchievementsTab';
 import AdminVideosManager from './AdminVideosManager';
 import AdminReviewsTab from './AdminReviewsTab';
+import AdminExamDeskTab from './AdminExamDeskTab';
 import { 
   ShieldCheck, 
   LogOut, 
@@ -80,7 +81,8 @@ import {
   Lock,
   Unlock,
   ExternalLink,
-  Star
+  Star,
+  ClipboardCheck
 } from 'lucide-react';
 
 // @ts-ignore
@@ -313,7 +315,7 @@ export default function AdminPanel() {
   }, []);
 
   // Tab navigation console state
-  const [adminTab, setAdminTab] = useState<'parent_queries' | 'admissions' | 'batches' | 'site_settings' | 'exams' | 'seo_ai' | 'bills' | 'duplicate_finder' | 'overdue_reminders' | 'achievements' | 'reviews'>('admissions');
+  const [adminTab, setAdminTab] = useState<'parent_queries' | 'admissions' | 'batches' | 'site_settings' | 'exams' | 'exam_desk' | 'seo_ai' | 'bills' | 'duplicate_finder' | 'overdue_reminders' | 'achievements' | 'reviews'>('admissions');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   // Monthly Fee Cycle (1st - 10th of every month) States
@@ -4029,6 +4031,17 @@ export default function AdminPanel() {
                 Exams & Belt Grading
               </button>
               <button
+                onClick={() => setAdminTab('exam_desk')}
+                className={`font-heading font-black text-xs tracking-widest uppercase pb-4 border-b-2 transition-all cursor-pointer flex items-center space-x-1 ${
+                  adminTab === 'exam_desk' 
+                    ? 'border-yellow-500 text-yellow-500 font-extrabold' 
+                    : 'border-transparent text-zinc-550 hover:text-zinc-300'
+                }`}
+              >
+                <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>Exam Desk</span>
+              </button>
+              <button
                 onClick={() => setAdminTab('seo_ai')}
                 className={`font-heading font-black text-xs tracking-widest uppercase pb-4 border-b-2 transition-all cursor-pointer flex items-center space-x-1 ${
                   adminTab === 'seo_ai' 
@@ -4161,6 +4174,7 @@ export default function AdminPanel() {
                   {adminTab === 'batches' && <Calendar className="w-4 h-4 text-yellow-500" />}
                   {adminTab === 'site_settings' && <Video className="w-4 h-4 text-yellow-500" />}
                   {adminTab === 'exams' && <Award className="w-4 h-4 text-yellow-500" />}
+                  {adminTab === 'exam_desk' && <ClipboardCheck className="w-4 h-4 text-yellow-500" />}
                   {adminTab === 'seo_ai' && <Sparkles className="w-4 h-4 text-yellow-500" />}
                   {adminTab === 'bills' && <DollarSign className="w-4 h-4 text-yellow-500" />}
                   {adminTab === 'duplicate_finder' && <AlertOctagon className="w-4 h-4 text-red-500" />}
@@ -4174,6 +4188,7 @@ export default function AdminPanel() {
                     {adminTab === 'batches' && 'Karate Batches'}
                     {adminTab === 'site_settings' && 'Site Videos'}
                     {adminTab === 'exams' && 'Exams & Belt Grading'}
+                    {adminTab === 'exam_desk' && 'Exam Desk (EX-ID)'}
                     {adminTab === 'seo_ai' && 'GSC & AI SEO'}
                     {adminTab === 'bills' && 'Fees & Billing'}
                     {adminTab === 'duplicate_finder' && 'Duplicate ID Finder'}
@@ -4281,6 +4296,19 @@ export default function AdminPanel() {
                       <span className="font-heading font-bold text-xs uppercase tracking-wider">Exams & Belt Grading</span>
                     </div>
                     {adminTab === 'exams' && <Check className="w-3.5 h-3.5 text-yellow-500" />}
+                  </button>
+
+                  <button
+                    onClick={() => { setAdminTab('exam_desk'); setIsMobileMenuOpen(false); }}
+                    className={`w-full px-4 py-3 flex items-center justify-between text-left transition-all hover:bg-zinc-900/65 ${
+                      adminTab === 'exam_desk' ? 'bg-zinc-900/30 text-yellow-500' : 'text-zinc-400'
+                    }`}
+                  >
+                    <div className="flex items-center space-x-3">
+                      <ClipboardCheck className={`w-4 h-4 ${adminTab === 'exam_desk' ? 'text-yellow-500' : 'text-zinc-500'}`} />
+                      <span className="font-heading font-bold text-xs uppercase tracking-wider">Exam Desk (EX-ID)</span>
+                    </div>
+                    {adminTab === 'exam_desk' && <Check className="w-3.5 h-3.5 text-yellow-500" />}
                   </button>
 
                   <button
@@ -10375,6 +10403,9 @@ export default function AdminPanel() {
 
       {/* Admin-Editable Parent Reviews Tab */}
       {adminTab === 'reviews' && <AdminReviewsTab />}
+
+      {/* Standalone Temporary Badge Exam Desk Tab */}
+      {adminTab === 'exam_desk' && <AdminExamDeskTab />}
 
       {/* Duplicate ID Diagnostic & Repair Modal */}
       {duplicateRepairOpen && (

@@ -415,15 +415,15 @@ service cloud.firestore {
       allow create, update: if isAdmin() || isValidExamSettings(incoming());
     }
 
-    // Settings: Other modular settings (counters_YYYY public increment only; everything else admin-only)
+    // Settings: Other modular settings (counters_YYYY & counters_exam_* public increment only; everything else admin-only)
     match /settings/{settingId} {
-      allow get: if isValidId(settingId) && (isAdmin() || settingId.matches('^counters_[0-9]{4}$'));
+      allow get: if isValidId(settingId) && (isAdmin() || settingId.matches('^counters_[0-9]{4}$') || settingId.matches('^counters_exam_[a-zA-Z0-9_\\-]+$'));
       allow list, delete: if isAdmin();
-      allow create: if isValidId(settingId) && (isAdmin() || (settingId.matches('^counters_[0-9]{4}$') && isValidCounter(incoming())));
+      allow create: if isValidId(settingId) && (isAdmin() || ((settingId.matches('^counters_[0-9]{4}$') || settingId.matches('^counters_exam_[a-zA-Z0-9_\\-]+$')) && isValidCounter(incoming())));
       allow update: if isValidId(settingId) && (
         isAdmin() ||
         (
-          settingId.matches('^counters_[0-9]{4}$') &&
+          (settingId.matches('^counters_[0-9]{4}$') || settingId.matches('^counters_exam_[a-zA-Z0-9_\\-]+$')) &&
           isValidCounter(incoming()) &&
           incoming().lastSerial >= existing().lastSerial
         )
@@ -518,6 +518,104 @@ service cloud.firestore {
       allow create: if isValidId(reviewId) && isAdmin() && isValidParentReview(incoming());
       allow update: if isValidId(reviewId) && isAdmin() && isValidParentReview(incoming());
       allow delete: if isValidId(reviewId) && isAdmin();
+    }
+
+    // Validation blueprint: Standalone Exam Events
+    function isValidExamEvent(data) {
+      return data.keys().hasAll([
+               'title', 'examDate', 'venueDetails', 'registrationOpen',
+               'resultsPublished', 'isActive', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'title', 'examDate', 'venueDetails', 'registrationOpen',
+               'resultsPublished', 'isActive', 'notes', 'createdAt', 'updatedAt'
+             ]) &&
+             isStrLen(data.title, 1, 140) &&
+             isStrLen(data.examDate, 1, 64) &&
+             isStrLen(data.venueDetails, 1, 300) &&
+             data.registrationOpen is bool &&
+             data.resultsPublished is bool &&
+             data.isActive is bool &&
+             isOptionalStr(data, 'notes', 500) &&
+             data.createdAt is int &&
+             data.updatedAt is int;
+    }
+
+    // Standalone Exam Events collection
+    match /exam_events/{eventId} {
+      allow get: if isValidId(eventId);
+      allow list: if true;
+      allow create, update: if isValidId(eventId) && isAdmin() && isValidExamEvent(incoming());
+      allow delete: if isValidId(eventId) && isAdmin();
+    }
+
+    // Validation blueprint: Standalone Exam Candidates (Temporary Badge ID flow)
+    function isValidExamCandidateCreate(data) {
+      return data.keys().hasAll([
+               'examId', 'badgeNumber', 'eventId', 'studentName', 'branch',
+               'currentBelt', 'targetBelt', 'status', 'attendance', 'isPublished',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'examId', 'badgeNumber', 'eventId', 'examTitle', 'examDate', 'venueDetails',
+               'studentName', 'parentName', 'parentPhone', 'branch', 'schoolName',
+               'currentBelt', 'targetBelt', 'feesStatus', 'attendance', 'grade',
+               'status', 'remarks', 'examinerName', 'isPublished', 'gradedAt',
+               'createdAt', 'updatedAt'
+             ]) &&
+             isStrLen(data.examId, 5, 24) &&
+             data.examId.matches('^EX-[0-9]{3,5}$') &&
+             data.badgeNumber is int &&
+             data.badgeNumber >= 1 &&
+             data.badgeNumber <= 99999 &&
+             isStrLen(data.eventId, 1, 128) &&
+             isStrLen(data.studentName, 1, 120) &&
+             isStrLen(data.branch, 1, 120) &&
+             isStrLen(data.currentBelt, 1, 80) &&
+             isStrLen(data.targetBelt, 1, 80) &&
+             data.status == 'registered' &&
+             data.attendance == 'unmarked' &&
+             data.isPublished == false &&
+             data.createdAt is int &&
+             data.updatedAt is int &&
+             isOptionalStr(data, 'examTitle', 140) &&
+             isOptionalStr(data, 'examDate', 64) &&
+             isOptionalStr(data, 'venueDetails', 300) &&
+             isOptionalStr(data, 'parentName', 120) &&
+             isOptionalStr(data, 'parentPhone', 24) &&
+             isOptionalStr(data, 'schoolName', 160) &&
+             isOptionalStr(data, 'feesStatus', 32) &&
+             (!('grade' in data) || data.grade == '');
+    }
+
+    function isValidExamCandidateGradingUpdate(data) {
+      return data.attendance in ['unmarked', 'present', 'absent'] &&
+             data.status in ['registered', 'passed', 'failed'] &&
+             (!('grade' in data) || data.grade in ['A+', 'A', 'B+', 'B', 'C', 'F', '']) &&
+             data.isPublished is bool &&
+             data.updatedAt is int &&
+             isOptionalStr(data, 'remarks', 500) &&
+             isOptionalStr(data, 'examinerName', 120) &&
+             isOptionalStr(data, 'feesStatus', 32) &&
+             isOptionalNum(data, 'gradedAt');
+    }
+
+    // Standalone Exam Candidates collection
+    match /exam_candidates/{candidateId} {
+      allow create: if isValidId(candidateId) && (isAdmin() || isValidExamCandidateCreate(incoming()));
+      allow get: if isValidId(candidateId);
+      allow list: if true;
+      allow update: if isValidId(candidateId) && (
+        isAdmin() ||
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'attendance', 'grade', 'status', 'remarks',
+            'examinerName', 'gradedAt', 'isPublished', 'feesStatus', 'updatedAt'
+          ]) &&
+          isValidExamCandidateGradingUpdate(incoming())
+        )
+      );
+      allow delete: if isValidId(candidateId) && isAdmin();
     }
   }
 }
