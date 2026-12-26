@@ -21,12 +21,14 @@ import {
   Copy,
   Download,
   FileCheck2,
+  HeartHandshake,
   Lock,
   MapPin,
   MessageCircle,
   Printer,
   RefreshCw,
   Search,
+  Share2,
   ShieldCheck,
   Sparkles,
   Trophy,
@@ -49,6 +51,7 @@ import {
 } from '../types';
 import { CANONICAL_LOGO_URL, CANONICAL_PRIMARY_PHONE } from '../seoData';
 import { safeLocalStorage } from '../utils/storage';
+import { getBeltColorHex, renderBeltStatusPosterBlob } from '../utils/examStatusPoster';
 
 interface BeltExamPortalProps {
   initialMode?: 'register' | 'result';
@@ -106,6 +109,14 @@ export default function BeltExamPortal({
   // Certificate modal & PDF download state
   const [showCertModal, setShowCertModal] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+
+  // Ceremonial wax-seal & 9:16 Status Poster state (0 extra database reads)
+  const [unsealedIds, setUnsealedIds] = useState<Record<string, boolean>>({});
+  const [unsealingId, setUnsealingId] = useState<string | null>(null);
+  const [showPosterModal, setShowPosterModal] = useState(false);
+  const [posterBusyAction, setPosterBusyAction] = useState<'idle' | 'sharing' | 'downloading'>('idle');
+  const [posterFeedback, setPosterFeedback] = useState('');
+  const [posterLogoFailed, setPosterLogoFailed] = useState(false);
 
   useEffect(() => {
     setMode(initialExamId ? 'result' : initialMode);
@@ -551,6 +562,96 @@ export default function BeltExamPortal({
       window.print();
     } finally {
       setDownloadingPdf(false);
+    }
+  };
+
+  const handleOpenCeremonialSeal = (candidate: ExamCandidate) => {
+    if (unsealedIds[candidate.id] || unsealingId === candidate.id) return;
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    const completeUnseal = () => {
+      setUnsealedIds((prev) => ({ ...prev, [candidate.id]: true }));
+      setUnsealingId(null);
+      if (candidate.status === 'passed' && !prefersReducedMotion) {
+        try {
+          confetti({
+            particleCount: 75,
+            spread: 65,
+            origin: { y: 0.58 },
+            colors: ['#D4AF37', '#F2D06B', '#FFFFFF', '#9B1B20'],
+            zIndex: 10000
+          });
+        } catch {
+          // Ignore confetti errors
+        }
+      }
+    };
+
+    if (prefersReducedMotion) {
+      completeUnseal();
+      return;
+    }
+
+    setUnsealingId(candidate.id);
+    window.setTimeout(completeUnseal, 360);
+  };
+
+  const triggerPosterPngDownload = (blob: Blob, fileName: string) => {
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+  };
+
+  const handleSaveOrShareStatusPoster = async (action: 'share' | 'download') => {
+    if (!activeCandidate || !canDownloadCertificate || posterBusyAction !== 'idle') return;
+    setPosterFeedback('');
+    setPosterBusyAction(action === 'share' ? 'sharing' : 'downloading');
+
+    try {
+      const blob = await renderBeltStatusPosterBlob(activeCandidate);
+      const safeName = activeCandidate.studentName.replace(/[^a-zA-Z0-9]+/g, '_');
+      const fileName = `LKCP_Belt_Promotion_${activeCandidate.examId}_${safeName}.png`;
+
+      if (action === 'share' && typeof navigator !== 'undefined' && typeof File !== 'undefined') {
+        const posterFile = new File([blob], fileName, { type: 'image/png' });
+        const shareData = {
+          files: [posterFile],
+          title: `${activeCandidate.studentName} — ${activeCandidate.targetBelt}`,
+          text: `Proud moment! ${activeCandidate.studentName} promoted to ${activeCandidate.targetBelt} (Grade ${activeCandidate.grade}) at Lions Karate Club Pune!`
+        };
+
+        if (navigator.canShare && navigator.canShare({ files: [posterFile] })) {
+          try {
+            await navigator.share(shareData);
+            setPosterFeedback('Opened share sheet with your Status Poster.');
+            return;
+          } catch (shareErr: any) {
+            if (shareErr?.name === 'AbortError') {
+              return;
+            }
+            // Fall back cleanly to direct PNG download if share fails
+          }
+        }
+      }
+
+      triggerPosterPngDownload(blob, fileName);
+      setPosterFeedback(
+        action === 'share'
+          ? 'Saved PNG poster to device — select it from Gallery to post on WhatsApp Status!'
+          : 'Saved PNG Status Poster to your device.'
+      );
+    } catch (err) {
+      console.error('Poster generation failed:', err);
+      setPosterFeedback('Unable to create poster image right now. Please try Pass PDF.');
+    } finally {
+      setPosterBusyAction('idle');
     }
   };
 
@@ -1218,23 +1319,26 @@ export default function BeltExamPortal({
                           </p>
                         </div>
 
-                        {/* Status Indicator */}
+                        {/* Status Indicator (clean text indicator — Pass or Calm Care) */}
                         <div className="shrink-0">
                           {!isResultPublished || !isGraded ? (
-                            <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-xs font-heading font-bold uppercase text-zinc-300">
+                            <span className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-xs font-heading font-bold uppercase text-zinc-300">
                               <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
                               <span>{!isResultPublished ? 'Results Not Published Yet' : 'Evaluation Pending'}</span>
-                            </div>
+                            </span>
+                          ) : activeCandidate.status === 'passed' && !unsealedIds[activeCandidate.id] ? (
+                            <span className="text-xs font-mono uppercase tracking-wider text-amber-400">
+                              Official Envelope Ready
+                            </span>
                           ) : activeCandidate.status === 'passed' ? (
-                            <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs font-heading font-black uppercase text-emerald-300">
+                            <span className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs font-heading font-black uppercase text-emerald-300">
                               <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                              <span>Passed · Grade {activeCandidate.grade}</span>
-                            </div>
+                              <span>Promoted · Grade {activeCandidate.grade}</span>
+                            </span>
                           ) : (
-                            <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-500/15 border border-red-500/40 text-xs font-heading font-black uppercase text-red-300">
-                              <XCircle className="w-4 h-4 text-red-400" />
-                              <span>Needs Retry{activeCandidate.grade ? ` · Grade ${activeCandidate.grade}` : ''}</span>
-                            </div>
+                            <span className="text-xs font-mono uppercase tracking-wider text-zinc-300">
+                              Coach Evaluation Summary
+                            </span>
                           )}
                         </div>
                       </div>
@@ -1250,12 +1354,146 @@ export default function BeltExamPortal({
                             <strong className="text-zinc-200">{activeCandidate.examTitle || 'the Belt Exam'}</strong>. Official grades and passing PDF certificates will unlock right here once Sensei publishes results for this exam.
                           </p>
                         </div>
-                      ) : (
+                      ) : activeCandidate.status === 'failed' ? (
+                        /* CALM CARE CARD FOR NEEDS RETRY (NO CONFETTI / SUPPORTIVE GUIDANCE) */
                         <div className="space-y-5">
-                          <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-center gap-2">
+                          <div className="p-6 sm:p-7 rounded-2xl bg-black border border-zinc-800 space-y-5">
+                            <div className="flex items-start gap-3.5">
+                              <div className="w-11 h-11 rounded-xl bg-zinc-900 border border-zinc-700 flex items-center justify-center shrink-0">
+                                <HeartHandshake className="w-5 h-5 text-amber-400" />
+                              </div>
+                              <div className="space-y-1.5">
+                                <h3 className="font-title text-lg sm:text-xl font-bold text-white">
+                                  Keep Training Strong, {activeCandidate.studentName.split(' ')[0]}
+                                </h3>
+                                <p className="text-sm text-zinc-300 leading-relaxed max-w-2xl">
+                                  Every black belt begins with patience and steady practice. Your grading score is recorded, and Sensei recommends one quick technique polish before re-appearing at the next belt evaluation.
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs pt-2 border-t border-zinc-900">
+                              <div className="p-3 rounded-xl bg-slate-950 border border-zinc-800/80">
+                                <span className="text-zinc-500 block">Attendance</span>
+                                <span className="text-white font-semibold uppercase block mt-1">
+                                  {activeCandidate.attendance === 'present'
+                                    ? 'Present'
+                                    : activeCandidate.attendance === 'absent'
+                                      ? 'Absent'
+                                      : 'Recorded'}
+                                </span>
+                              </div>
+                              <div className="p-3 rounded-xl bg-slate-950 border border-zinc-800/80">
+                                <span className="text-zinc-500 block">Recorded Grade</span>
+                                <span className="text-zinc-200 font-mono tabular-nums text-base font-bold block mt-0.5">
+                                  {activeCandidate.grade || 'Review'}
+                                </span>
+                              </div>
+                              <div className="p-3 rounded-xl bg-slate-950 border border-zinc-800/80">
+                                <span className="text-zinc-500 block">Current Belt</span>
+                                <span className="text-white font-semibold block mt-1">
+                                  {activeCandidate.currentBelt}
+                                </span>
+                              </div>
+                              <div className="p-3 rounded-xl bg-slate-950 border border-zinc-800/80">
+                                <span className="text-zinc-500 block">Examiner</span>
+                                <span className="text-white font-semibold block mt-1">
+                                  {activeCandidate.examinerName || 'Sensei Maruti Jadhav'}
+                                </span>
+                              </div>
+                            </div>
+
+                            {activeCandidate.remarks && (
+                              <div className="p-4 rounded-xl bg-slate-950 border border-zinc-800/80 space-y-1">
+                                <span className="text-[11px] font-mono uppercase tracking-wider text-amber-400 block">
+                                  Coach Guidance Note
+                                </span>
+                                <p className="text-sm text-zinc-200 italic">&ldquo;{activeCandidate.remarks}&rdquo;</p>
+                              </div>
+                            )}
+
+                            <div className="pt-1 flex flex-wrap items-center justify-between gap-3">
+                              <p className="text-xs text-zinc-400">
+                                Complimentary 15-minute dojo technique review included before the next exam.
+                              </p>
+                              <a
+                                href={`https://wa.me/${CANONICAL_PRIMARY_PHONE.replace(/\D/g, '')}?text=${encodeURIComponent(
+                                  `Namaste Sensei, I checked the exam result for ${activeCandidate.studentName} (${activeCandidate.examId}). We would like to book the 15-minute technique review session before the next belt test.`
+                                )}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="min-h-[44px] py-3 px-5 bg-zinc-900 hover:bg-zinc-800 border border-amber-500/40 text-amber-300 font-heading font-bold text-xs uppercase tracking-wider rounded-xl inline-flex items-center gap-2 whitespace-nowrap shrink-0"
+                              >
+                                <MessageCircle className="w-4 h-4 shrink-0" />
+                                <span>Book 15-Min Coach Review</span>
+                              </a>
+                            </div>
+                          </div>
+                        </div>
+                      ) : !unsealedIds[activeCandidate.id] ? (
+                        /* CEREMONIAL WAX-SEAL ENVELOPE REVEAL (PASSED RESULTS ONLY · 0 EXTRA READS) */
+                        <div className="p-6 sm:p-10 rounded-2xl bg-black border border-amber-500/40 text-center space-y-6">
+                          <div className="space-y-2">
+                            <p className="text-xs font-mono uppercase tracking-[0.2em] text-amber-400">
+                              Lions Karate Club Pune · Grading Honours
+                            </p>
+                            <h3 className="font-title text-2xl sm:text-3xl font-black text-white uppercase">
+                              Tap the Dojo Seal to Open Your Result
+                            </h3>
+                            <p className="text-xs text-zinc-400 max-w-md mx-auto leading-relaxed">
+                              Your one-time check is safely unlocked on screen. Open the ceremonial crest below to reveal {activeCandidate.studentName}&apos;s official grade, Pass PDF certificate, and shareable Status Poster.
+                            </p>
+                          </div>
+
+                          {/* Tactile Crimson & Gold Wax Seal Medallion Button */}
+                          <div className="flex justify-center py-2">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenCeremonialSeal(activeCandidate)}
+                              aria-label="Open Official Result"
+                              className={`group relative w-32 h-32 rounded-full flex items-center justify-center transition-all duration-300 cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                                unsealingId === activeCandidate.id
+                                  ? 'scale-110 opacity-0'
+                                  : 'hover:scale-105 active:scale-95 opacity-100'
+                              }`}
+                            >
+                              <span
+                                className="absolute inset-0 rounded-full border-2 border-amber-400/70 bg-gradient-to-br from-[#9B1B20] via-[#6E1115] to-[#3A080A] shadow-2xl"
+                                aria-hidden="true"
+                              />
+                              <span
+                                className="absolute inset-2.5 rounded-full border border-amber-300/60"
+                                aria-hidden="true"
+                              />
+                              <div className="relative z-10 flex flex-col items-center text-amber-100">
+                                <Award className="w-9 h-9 text-amber-300" />
+                                <span className="font-mono text-[10px] font-bold tracking-[0.2em] uppercase mt-1 text-amber-200">
+                                  LKCP SEAL
+                                </span>
+                              </div>
+                            </button>
+                          </div>
+
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenCeremonialSeal(activeCandidate)}
+                              className="min-h-[48px] py-3.5 px-7 bg-amber-500 hover:bg-amber-400 text-slate-950 font-heading font-black text-xs uppercase tracking-[0.15em] rounded-xl inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
+                            >
+                              <Sparkles className="w-4 h-4 shrink-0" />
+                              <span>
+                                {unsealingId === activeCandidate.id ? 'Unsealing...' : 'Open Official Result'}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        /* UNSEALED PROMOTION VIEW + PASS PDF + 9:16 WHATSAPP STATUS POSTER */
+                        <div className="space-y-5">
+                          <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-center gap-2.5">
                             <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
                             <span>
-                              One-time result view active now — save a screenshot or download your Pass Certificate PDF before leaving this page.
+                              One-time result active now — download your Pass Certificate PDF and WhatsApp Status Poster before closing this screen.
                             </span>
                           </div>
 
@@ -1278,8 +1516,13 @@ export default function BeltExamPortal({
                             </div>
                             <div className="p-3.5 rounded-xl bg-black border border-zinc-800">
                               <span className="text-zinc-500 block">Promoted Belt</span>
-                              <span className="text-white font-bold block mt-1">
-                                {activeCandidate.status === 'passed' ? activeCandidate.targetBelt : activeCandidate.currentBelt}
+                              <span className="text-white font-bold flex items-center gap-2 mt-1">
+                                <span
+                                  className="w-3 h-3 rounded-full border border-white/30 shrink-0"
+                                  style={{ backgroundColor: getBeltColorHex(activeCandidate.targetBelt) }}
+                                  aria-hidden="true"
+                                />
+                                <span>{activeCandidate.targetBelt}</span>
                               </span>
                             </div>
                             <div className="p-3.5 rounded-xl bg-black border border-zinc-800">
@@ -1299,24 +1542,29 @@ export default function BeltExamPortal({
                             </div>
                           )}
 
-                          {/* STRICT PASS-ONLY DIGITAL CERTIFICATE PDF GATE */}
-                          {canDownloadCertificate ? (
+                          {/* STRICT PASS-ONLY CERTIFICATE PDF + LUXURY 9:16 WHATSAPP STATUS POSTER */}
+                          {canDownloadCertificate && (
                             <div className="pt-2 flex flex-wrap items-center gap-3">
                               <button
                                 type="button"
                                 onClick={() => setShowCertModal(true)}
-                                className="py-3 px-5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-heading font-black text-xs uppercase tracking-wider rounded-xl inline-flex items-center gap-2 cursor-pointer"
+                                className="min-h-[48px] py-3 px-5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-heading font-black text-xs uppercase tracking-wider rounded-xl inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
                               >
-                                <FileCheck2 className="w-4 h-4" />
-                                <span>View &amp; Download Pass Certificate (PDF)</span>
+                                <FileCheck2 className="w-4 h-4 shrink-0" />
+                                <span>Pass Certificate (PDF)</span>
                               </button>
-                            </div>
-                          ) : (
-                            <div className="p-4 rounded-xl bg-red-950/20 border border-red-900/40 text-xs text-zinc-300 flex items-start gap-2.5">
-                              <ShieldCheck className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-                              <span>
-                                Digital certificates are issued strictly for passing grades (<strong>A+</strong> to <strong>C</strong>). Continue dojo practice and re-attempt with Sensei in the next grading session.
-                              </span>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPosterFeedback('');
+                                  setShowPosterModal(true);
+                                }}
+                                className="min-h-[48px] py-3 px-5 bg-black hover:bg-zinc-900 border border-amber-500/50 text-amber-300 font-heading font-black text-xs uppercase tracking-wider rounded-xl inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
+                              >
+                                <Share2 className="w-4 h-4 shrink-0" />
+                                <span>WhatsApp Status Poster</span>
+                              </button>
                             </div>
                           )}
                         </div>
@@ -1438,6 +1686,146 @@ export default function BeltExamPortal({
                   <p className="text-[11px] text-zinc-500">Chief Examiner · 2nd Dan Black Belt</p>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* PASS-ONLY 9:16 DARK & GOLD LUXURY DOJO CREST STATUS POSTER MODAL */}
+      {showPosterModal && activeCandidate && canDownloadCertificate && (
+        <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm overflow-y-auto p-4 flex items-center justify-center">
+          <div className="bg-slate-950 border border-amber-500/35 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl my-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-title text-base font-black text-white uppercase">
+                  WhatsApp Status Poster
+                </h3>
+                <p className="text-xs text-zinc-400">
+                  9:16 Dark &amp; Gold Keepsake · {activeCandidate.examId}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPosterModal(false)}
+                className="min-h-[44px] px-3.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 hover:text-white rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+
+            {/* 9:16 Live Preview Card Matching Exported 1080x1920 PNG */}
+            <div className="aspect-[9/16] max-h-[62vh] mx-auto bg-[#050508] border-2 border-amber-500/70 rounded-xl p-4 sm:p-5 flex flex-col justify-between text-center relative overflow-hidden">
+              <div
+                className="inset-2.5 border border-amber-500/30 rounded-lg pointer-events-none absolute"
+                aria-hidden="true"
+              />
+
+              {/* Crest & Club Header */}
+              <div className="space-y-2 pt-2 relative z-10">
+                <div className="w-16 h-16 rounded-full mx-auto border-2 border-amber-400 overflow-hidden bg-zinc-950 flex items-center justify-center">
+                  {!posterLogoFailed ? (
+                    <img
+                      src={CANONICAL_LOGO_URL}
+                      alt="Lions Karate Club Pune Crest"
+                      className="w-full h-full object-cover"
+                      referrerPolicy="no-referrer"
+                      onError={() => setPosterLogoFailed(true)}
+                    />
+                  ) : (
+                    <span className="font-serif font-bold text-amber-400 text-base">LKCP</span>
+                  )}
+                </div>
+                <div>
+                  <p className="font-serif text-sm sm:text-base font-bold tracking-wider text-amber-300 uppercase">
+                    Lions Karate Club Pune
+                  </p>
+                  <p className="text-[10px] tracking-[0.16em] text-zinc-400 uppercase mt-0.5">
+                    Shotokan Karate-Do Academy
+                  </p>
+                </div>
+              </div>
+
+              {/* Promotion Focal Anchor */}
+              <div className="space-y-3 relative z-10 px-1">
+                <p className="text-[10px] font-mono uppercase tracking-[0.22em] text-amber-400">
+                  Official Belt Promotion
+                </p>
+                <div className="space-y-1">
+                  <p className="font-title text-xl sm:text-2xl font-black text-white uppercase leading-tight">
+                    {activeCandidate.studentName}
+                  </p>
+                  {activeCandidate.schoolName && (
+                    <p className="text-[11px] text-zinc-300 truncate">{activeCandidate.schoolName}</p>
+                  )}
+                </div>
+
+                <div className="bg-[#0E1015] border border-amber-500/45 rounded-xl p-3.5 space-y-2">
+                  <div
+                    className="w-24 h-2.5 rounded-full mx-auto border border-white/25"
+                    style={{ backgroundColor: getBeltColorHex(activeCandidate.targetBelt) }}
+                    aria-hidden="true"
+                  />
+                  <p className="text-[10px] uppercase tracking-[0.2em] text-zinc-400">Promoted To</p>
+                  <p className="font-serif text-lg sm:text-xl font-bold text-amber-300 uppercase">
+                    {activeCandidate.targetBelt}
+                  </p>
+                  <p className="text-[11px] font-mono tabular-nums text-zinc-300">
+                    Grade {activeCandidate.grade} · {activeCandidate.examId}
+                  </p>
+                </div>
+              </div>
+
+              {/* Examiner & Referral Footer */}
+              <div className="space-y-2 pb-1 relative z-10">
+                <div>
+                  <p className="text-xs font-semibold text-amber-300">
+                    {activeCandidate.examinerName || 'Sensei Maruti Jadhav'}
+                  </p>
+                  <p className="text-[10px] text-zinc-400">Chief Examiner · 2nd Dan Black Belt</p>
+                </div>
+                <div className="pt-2 border-t border-amber-500/20 space-y-0.5 text-[10px]">
+                  <p className="text-zinc-300 truncate">{activeCandidate.branch}</p>
+                  <p className="font-mono text-amber-400">
+                    lionskarateclubpune.in · {CANONICAL_PRIMARY_PHONE}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {posterFeedback && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs text-amber-200 text-center">
+                {posterFeedback}
+              </div>
+            )}
+
+            {/* Thumb-Zone Actions (48px+ targets) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={posterBusyAction !== 'idle'}
+                onClick={() => handleSaveOrShareStatusPoster('share')}
+                className="min-h-[48px] py-3 px-4 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-heading font-black text-xs uppercase tracking-wider rounded-xl inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+              >
+                {posterBusyAction === 'sharing' ? (
+                  <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                ) : (
+                  <Share2 className="w-4 h-4 shrink-0" />
+                )}
+                <span>{posterBusyAction === 'sharing' ? 'Preparing...' : 'Share Status Poster'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={posterBusyAction !== 'idle'}
+                onClick={() => handleSaveOrShareStatusPoster('download')}
+                className="min-h-[48px] py-3 px-4 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 border border-zinc-700 text-white font-heading font-bold text-xs uppercase tracking-wider rounded-xl inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+              >
+                {posterBusyAction === 'downloading' ? (
+                  <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                ) : (
+                  <Download className="w-4 h-4 shrink-0" />
+                )}
+                <span>{posterBusyAction === 'downloading' ? 'Saving...' : 'Save PNG Image'}</span>
+              </button>
             </div>
           </div>
         </div>

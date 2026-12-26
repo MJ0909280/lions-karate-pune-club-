@@ -424,12 +424,15 @@ export default function AdminPanel() {
 
   // Exam Mode Status (Active on exam days only)
   const [isExamActive, setIsExamActive] = useState<boolean>(() => localStorage.getItem('is_exam_day_active') === 'true');
+  const [activeExamScheduleId, setActiveExamScheduleId] = useState<string>('');
 
   useEffect(() => {
     const unsub = onSnapshot(doc(db, 'settings', 'exam_settings'), (snap) => {
       if (snap.exists()) {
-        const active = snap.data().isExamActive ?? false;
+        const data = snap.data();
+        const active = data.isExamActive ?? false;
         setIsExamActive(active);
+        setActiveExamScheduleId(data.activeExamScheduleId || '');
         localStorage.setItem('is_exam_day_active', String(active));
       }
     }, (err) => {
@@ -442,9 +445,11 @@ export default function AdminPanel() {
     try {
       await setDoc(doc(db, 'settings', 'exam_settings'), {
         isExamActive: newStatus,
+        ...(newStatus ? {} : { activeExamScheduleId: '' }),
         updatedAt: Date.now()
       }, { merge: true });
       setIsExamActive(newStatus);
+      if (!newStatus) setActiveExamScheduleId('');
       localStorage.setItem('is_exam_day_active', String(newStatus));
       alert(`Exam Day Check-In Mode is now ${newStatus ? 'ACTIVE 🟢 (Parents can mark attendance)' : 'INACTIVE 🔴 (Check-in portal closed)'}`);
     } catch (err: any) {
@@ -852,10 +857,12 @@ export default function AdminPanel() {
   const [schedError, setSchedError] = useState('');
   const [schedSaving, setSchedSaving] = useState(false);
 
-  // Search/Filters for exams tab
+  // Search/Filters for exams tab (hidden by default until opened or a filter is selected)
   const [examSearch, setExamSearch] = useState('');
   const [examStatusFilter, setExamStatusFilter] = useState<'all' | 'pending' | 'approved' | 'passed' | 'failed'>('all');
   const [examAttendanceFilter, setExamAttendanceFilter] = useState<'all' | 'present' | 'absent'>('all');
+  const [showExamStudentData, setShowExamStudentData] = useState(false);
+  const [showWalkInDesk, setShowWalkInDesk] = useState(false);
 
   // Bulk Grading state managers
   const [bulkGradingModalOpen, setBulkGradingModalOpen] = useState(false);
@@ -1245,7 +1252,7 @@ export default function AdminPanel() {
         if (prev && (prev === PAST_EXAMS_ARCHIVE_ID || prev === 'all' || records.some(r => r.id === prev))) {
           return prev;
         }
-        return '';
+        return records[0]?.id || '';
       });
     }, (error) => {
       console.error("Firestore schedules sync error:", error);
@@ -1270,16 +1277,22 @@ export default function AdminPanel() {
     return PAST_EXAMS_ARCHIVE_ID;
   };
 
-  const activeSelectedSessionId = selectedExamSessionId;
+  const latestScheduleObj = examSchedules[0] || null;
+  const activeSelectedSessionId = selectedExamSessionId || latestScheduleObj?.id || '';
   const selectedScheduleObj = activeSelectedSessionId
     ? (examSchedules.find(s => s.id === activeSelectedSessionId) || null)
     : null;
   const sessionExams = !activeSelectedSessionId
     ? []
-    : activeSelectedSessionId === 'all'
-    ? exams
     : exams.filter(item => resolveExamSessionId(item) === activeSelectedSessionId);
-  const archiveExamsCount = exams.filter(item => resolveExamSessionId(item) === PAST_EXAMS_ARCHIVE_ID).length;
+  const nonLatestExams = latestScheduleObj
+    ? exams.filter(item => resolveExamSessionId(item) !== latestScheduleObj.id)
+    : exams;
+  const hasActiveExamFilter = Boolean(
+    examSearch.trim() ||
+    examStatusFilter !== 'all' ||
+    examAttendanceFilter !== 'all'
+  );
 
   // Sync real-time Receipts database
   useEffect(() => {
@@ -1955,7 +1968,9 @@ export default function AdminPanel() {
   };
 
   const isSheetCheckInOn = (sched: any): boolean => {
-    return Boolean(sched && isExamActive && (sched.sessionStatus === 'exam_day_live' || sched.isActiveSession === true));
+    if (!sched || !isExamActive) return false;
+    if (activeExamScheduleId) return activeExamScheduleId === sched.id;
+    return Boolean(sched.sessionStatus === 'exam_day_live' || sched.isActiveSession === true || examSchedules.length === 1);
   };
 
   const isSheetResultsPublishedOn = (sched: any, sheetExamsList: any[]): boolean => {
@@ -2013,11 +2028,19 @@ export default function AdminPanel() {
         updatedAt: Date.now()
       }, { merge: true });
       setIsExamActive(turnOn);
+      setActiveExamScheduleId(turnOn ? sched.id : '');
       localStorage.setItem('is_exam_day_active', String(turnOn));
 
+      const nextSessionStatus: ExamSessionStatus = turnOn
+        ? (sched.sessionStatus === 'registration_open' ? 'registration_open' : 'exam_day_live')
+        : (sched.sessionStatus === 'exam_day_live' ? 'closed' : (sched.sessionStatus || 'closed'));
+      const nextActiveSession = turnOn
+        ? true
+        : (nextSessionStatus === 'registration_open');
+
       await updateDoc(doc(db, 'exam_schedules', sched.id), {
-        sessionStatus: turnOn ? 'exam_day_live' : (sched.sessionStatus === 'exam_day_live' ? 'closed' : (sched.sessionStatus || 'closed')),
-        isActiveSession: turnOn ? true : Boolean(sched.isActiveSession),
+        sessionStatus: nextSessionStatus,
+        isActiveSession: nextActiveSession,
         updatedAt: Date.now()
       });
 
@@ -2307,7 +2330,7 @@ export default function AdminPanel() {
     setConfirmDialog({
       isOpen: true,
       title: "Delete Exam Sheet",
-      message: "Are you sure you want to delete this scheduled exam sheet? Any student records linked to it will automatically move to the Past Exams Archive.",
+      message: "Are you sure you want to delete this scheduled exam sheet? Any student records linked to it will automatically move out of the active sheet.",
       confirmText: "Delete Exam Sheet",
       cancelText: "Cancel",
       onConfirm: async () => {
@@ -2319,6 +2342,47 @@ export default function AdminPanel() {
         } catch (error) {
           console.error("Failed to delete exam schedule:", error);
           handleFirestoreError(error, OperationType.DELETE, `exam_schedules/${scheduleId}`);
+        }
+      }
+    });
+  };
+
+  const handleCleanupNonLatestExams = () => {
+    if (!user || !isAdmin || nonLatestExams.length === 0) return;
+    const latestLabel = latestScheduleObj ? latestScheduleObj.examDate : 'Latest Belt Exam';
+    const targetRecords = [...nonLatestExams];
+    const olderSchedules = latestScheduleObj
+      ? examSchedules.filter(s => s.id !== latestScheduleObj.id)
+      : [];
+
+    setConfirmDialog({
+      isOpen: true,
+      title: "Remove Non-Latest Exam Data",
+      message: `Keep ONLY the last belt exam ("${latestLabel}") and permanently erase ${targetRecords.length} unlinked/old exam record(s)${olderSchedules.length > 0 ? ` plus ${olderSchedules.length} older schedule(s)` : ''} from Firestore?`,
+      confirmText: `Delete ${targetRecords.length} Records`,
+      cancelText: "Cancel",
+      onConfirm: async () => {
+        try {
+          for (const ex of targetRecords) {
+            await deleteDoc(doc(db, 'exams', ex.id));
+          }
+          for (const oldSched of olderSchedules) {
+            await deleteDoc(doc(db, 'exam_schedules', oldSched.id));
+          }
+          if (latestScheduleObj && selectedExamSessionId && selectedExamSessionId !== latestScheduleObj.id) {
+            setSelectedExamSessionId(latestScheduleObj.id);
+          }
+          setSessionFeedbackMsg({
+            type: 'success',
+            text: `Cleaned up ${targetRecords.length} non-latest exam record(s). Only "${latestLabel}" remains.`
+          });
+          setTimeout(() => setSessionFeedbackMsg(null), 4500);
+        } catch (error) {
+          console.error("Failed to clean up non-latest exams:", error);
+          setSessionFeedbackMsg({
+            type: 'error',
+            text: 'Could not delete old exam records. Please verify Admin sign-in and retry.'
+          });
         }
       }
     });
@@ -2339,13 +2403,19 @@ export default function AdminPanel() {
 
   const handleDownloadExamsCSV = () => {
     const filteredExams = sessionExams.filter(item => {
-      const sQuery = examSearch.toLowerCase();
-      const matchQuery = item.studentId.toLowerCase().includes(sQuery) || 
-        item.studentName.toLowerCase().includes(sQuery) ||
+      const sQuery = examSearch.trim().toLowerCase();
+      const matchQuery = !sQuery ||
+        (item.studentId || '').toLowerCase().includes(sQuery) ||
+        (item.studentName || '').toLowerCase().includes(sQuery) ||
+        (item.schoolName && item.schoolName.toLowerCase().includes(sQuery)) ||
         (item.parentName && item.parentName.toLowerCase().includes(sQuery)) ||
         (item.parentPhone && item.parentPhone.includes(sQuery));
       const matchStatus = examStatusFilter === 'all' || item.status === examStatusFilter;
-      return matchQuery && matchStatus;
+      const matchAttendance =
+        examAttendanceFilter === 'all' ? true :
+        examAttendanceFilter === 'present' ? Boolean(item.checkedIn) :
+        !item.checkedIn;
+      return matchQuery && matchStatus && matchAttendance;
     });
 
     if (filteredExams.length === 0) {
@@ -5548,912 +5618,572 @@ export default function AdminPanel() {
           </>
         )}
 
-        {/* TAB 4: EXAMS & BELT GRADING TAB CONTENT */}
-        {adminTab === 'exams' && (
-          <div className="space-y-6 animate-fade-in">
-            {/* Inline Feedback Toast Banner */}
-            {sessionFeedbackMsg && (
-              <div className={`p-3.5 rounded-xl border text-xs font-bold flex items-center justify-between ${
-                sessionFeedbackMsg.type === 'success'
-                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-                  : 'bg-red-500/15 border-red-500/30 text-red-300'
-              }`}>
-                <span>{sessionFeedbackMsg.text}</span>
-                <button
-                  type="button"
-                  onClick={() => setSessionFeedbackMsg(null)}
-                  className="text-zinc-400 hover:text-white ml-3 cursor-pointer"
-                >
-                  ✕
-                </button>
-              </div>
-            )}
+        {/* TAB 4: EXAMS & BELT GRADING TAB CONTENT (CLEAN BEIGE SINGLE-BOX LAYOUT) */}
+        {adminTab === 'exams' && (() => {
+          const presentCount = sessionExams.filter((e: any) => e.checkedIn).length;
+          const absentCount = sessionExams.length - presentCount;
+          const gradedCount = sessionExams.filter((e: any) => e.status === 'passed' || e.status === 'failed').length;
+          const publishedCount = sessionExams.filter((e: any) => (e.status === 'passed' || e.status === 'failed') && e.isPublished).length;
 
-            {/* =====================================================================================
-                LEVEL 1: EXAM SHEET BLOCKS OVERVIEW (DEFAULT LANDING — NO STUDENT DATA OPEN BY DEFAULT)
-               ===================================================================================== */}
-            {!selectedExamSessionId && (
-              <div className="space-y-6">
-                {/* Top Header Bar */}
-                <div className="bg-slate-905 border border-zinc-900 rounded-2xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-xl">
-                  <div className="space-y-1 text-left">
-                    <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-yellow-500 block">
-                      Belt Exam Sheet Blocks · Clean Isolated Folders
-                    </span>
-                    <h3 className="font-heading font-black text-base sm:text-lg uppercase text-white tracking-wide">
-                      Belt Exam Sheets (Click Any Block to Open Its Student Sheet)
-                    </h3>
-                    <p className="text-xs text-zinc-400 max-w-2xl leading-relaxed">
-                      Every exam date has its own closed block. Turn <strong className="text-emerald-400">Registration ON / OFF</strong> or <strong className="text-purple-300">Publish Results ON / OFF</strong> in 1 click, or click <strong className="text-yellow-400">Open Exam Sheet</strong> to view registered students, school names, and scores for only that exam.
-                    </p>
-                  </div>
+          const regOn = selectedScheduleObj ? isSheetRegistrationOn(selectedScheduleObj) : false;
+          const checkInOn = selectedScheduleObj ? isSheetCheckInOn(selectedScheduleObj) : false;
+          const resultsOn = selectedScheduleObj ? isSheetResultsPublishedOn(selectedScheduleObj, sessionExams) : false;
 
-                  <div className="flex flex-wrap items-center gap-3 shrink-0">
-                    <button
-                      type="button"
-                      onClick={openCreateScheduleModal}
-                      className="bg-yellow-500 hover:bg-yellow-400 text-slate-950 font-heading font-black text-xs uppercase tracking-wider px-4 py-3 rounded-xl transition-all flex items-center gap-2 shadow-lg cursor-pointer whitespace-nowrap shrink-0"
+          const rawQ = examSearch.trim().toLowerCase();
+          const digitsOnly = rawQ.replace(/\D/g, '');
+          const paddedSuffix = digitsOnly.length > 0 && digitsOnly.length <= 4 ? digitsOnly.padStart(3, '0') : '';
+
+          const matchesSearch = (studentId?: string, fullName?: string, school?: string, parent?: string, phone?: string) => {
+            if (!rawQ) return true;
+            const sId = (studentId || '').toLowerCase();
+            const sName = (fullName || '').toLowerCase();
+            const sSchool = (school || '').toLowerCase();
+            const sParent = (parent || '').toLowerCase();
+            const sPhone = (phone || '').toLowerCase();
+            return (
+              sId.includes(rawQ) ||
+              (paddedSuffix !== '' && sId.endsWith(`-${paddedSuffix}`)) ||
+              sName.includes(rawQ) ||
+              sSchool.includes(rawQ) ||
+              sParent.includes(rawQ) ||
+              sPhone.includes(rawQ)
+            );
+          };
+
+          const filteredSheetExams = sessionExams.filter((item: any) => {
+            const matchQ = matchesSearch(item.studentId, item.studentName, item.schoolName, item.parentName, item.parentPhone);
+            const matchStatus = examStatusFilter === 'all' || item.status === examStatusFilter;
+            const matchAttendance =
+              examAttendanceFilter === 'all' ? true :
+              examAttendanceFilter === 'present' ? Boolean(item.checkedIn) :
+              !item.checkedIn;
+            return matchQ && matchStatus && matchAttendance;
+          });
+
+          const walkInCandidates = admissions
+            .filter((adm) => {
+              if (adm.status !== 'approved') return false;
+              const alreadyOnSheet = sessionExams.some(
+                (ex: any) => (ex.studentId || '').trim().toUpperCase() === (adm.studentId || '').trim().toUpperCase()
+              );
+              if (alreadyOnSheet) return false;
+              return rawQ ? matchesSearch(adm.studentId, adm.fullName, adm.schoolName, adm.parentName, adm.phone) : showWalkInDesk;
+            })
+            .slice(0, 8);
+
+          const isExamDataVisible = showExamStudentData || hasActiveExamFilter || showWalkInDesk;
+
+          return (
+            <div className="bg-[#EFE7DA] border border-[#DDD1BE] rounded-2xl p-4 sm:p-6 text-[#1C1917] space-y-4 animate-fade-in">
+              {/* Inline Feedback Toast Banner */}
+              {sessionFeedbackMsg && (
+                <div className={`px-4 py-3 rounded-xl border text-xs font-bold flex items-center justify-between ${
+                  sessionFeedbackMsg.type === 'success'
+                    ? 'bg-[#E5F2E8] border-[#9ECAA8] text-[#14532D]'
+                    : 'bg-[#FBEAEA] border-[#E4A8A8] text-[#7F1D1D]'
+                }`}>
+                  <span>{sessionFeedbackMsg.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setSessionFeedbackMsg(null)}
+                    className="text-[#44403C] hover:text-[#1C1917] ml-3 cursor-pointer font-black"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+
+              {/* TOP HEADER STRIP (OUTSIDE THE EXAM BOX) */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-1 text-left">
+                <div className="flex flex-wrap items-center gap-3">
+                  <h2 className="font-heading font-black text-sm sm:text-base uppercase tracking-wider text-[#181411]">
+                    Belt Exams & Grading
+                  </h2>
+                  {examSchedules.length > 1 && (
+                    <select
+                      value={activeSelectedSessionId}
+                      onChange={(e) => {
+                        setSelectedExamSessionId(e.target.value);
+                        setShowExamStudentData(false);
+                      }}
+                      aria-label="Select Belt Exam"
+                      className="bg-[#FAF6EE] border border-[#D4C6B1] text-[#1C1917] text-xs font-bold rounded-xl px-3 py-1.5 focus:outline-none focus:border-[#7C2D12] cursor-pointer"
                     >
-                      <Plus className="w-4 h-4 text-slate-950 stroke-[3px]" />
-                      <span>+ Create New Belt Exam Sheet</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Quick Student Finder Across All Closed Blocks */}
-                <div className="bg-slate-905 border border-zinc-900 rounded-2xl p-4 sm:p-5 space-y-3">
-                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                    <div className="text-left">
-                      <h4 className="font-heading font-black text-xs uppercase text-white tracking-wider">
-                        Quick Student Lookup Across All Exam Sheets
-                      </h4>
-                      <p className="text-[11px] text-zinc-400 mt-0.5">
-                        Need to find which exam block a student is in? Type their Roll ID (e.g. <code className="text-yellow-400 font-mono">134</code>), name, or phone number.
-                      </p>
-                    </div>
-                    <div className="relative w-full md:w-80 shrink-0">
-                      <Search className="absolute left-3.5 top-3 w-4 h-4 text-yellow-500 pointer-events-none" />
-                      <input
-                        type="text"
-                        value={adminExamHelperQuery}
-                        onChange={(e) => setAdminExamHelperQuery(e.target.value)}
-                        placeholder="Find student by ID, Name, or Phone..."
-                        className="w-full bg-slate-950 border border-zinc-800 focus:border-yellow-500 rounded-xl py-2.5 pl-10 pr-8 text-xs font-mono text-white placeholder:text-zinc-500 focus:outline-none"
-                      />
-                      {adminExamHelperQuery && (
-                        <button
-                          type="button"
-                          onClick={() => setAdminExamHelperQuery('')}
-                          className="absolute right-2.5 top-2.5 text-zinc-400 hover:text-white text-xs cursor-pointer"
-                        >
-                          ✕
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {adminExamHelperQuery.trim().length > 0 && (() => {
-                    const rawQ = adminExamHelperQuery.trim().toLowerCase();
-                    const digitsOnly = rawQ.replace(/\D/g, '');
-                    const paddedSuffix = digitsOnly.length > 0 && digitsOnly.length <= 4 ? digitsOnly.padStart(3, '0') : '';
-                    const matchesQuery = (studentId?: string, fullName?: string, phone?: string) => {
-                      const sId = (studentId || '').toLowerCase();
-                      const sName = (fullName || '').toLowerCase();
-                      const sPhone = (phone || '').toLowerCase();
-                      return (
-                        sId.includes(rawQ) ||
-                        (paddedSuffix && sId.endsWith(`-${paddedSuffix}`)) ||
-                        sName.includes(rawQ) ||
-                        sPhone.includes(rawQ)
-                      );
-                    };
-                    const matchedExams = exams.filter(ex => matchesQuery(ex.studentId, ex.studentName, ex.parentPhone)).slice(0, 8);
-                    return (
-                      <div className="pt-2 border-t border-zinc-850 space-y-2 text-left">
-                        {matchedExams.length > 0 ? (
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                            {matchedExams.map((ex: any) => {
-                              const sheetId = resolveExamSessionId(ex);
-                              const schedObj = examSchedules.find(s => s.id === sheetId);
-                              const sheetName = schedObj ? schedObj.examDate : 'Past Exams Archive';
-                              return (
-                                <div key={ex.id} className="bg-slate-950 border border-zinc-850 rounded-xl p-3 flex items-center justify-between gap-3">
-                                  <div className="min-w-0">
-                                    <div className="flex items-center gap-2">
-                                      <span className="font-mono font-black text-xs text-yellow-500">{ex.studentId}</span>
-                                      <span className="text-[10px] font-mono text-zinc-400 truncate">Sheet: {sheetName}</span>
-                                    </div>
-                                    <span className="font-heading font-black text-xs text-white uppercase block truncate mt-0.5">
-                                      {ex.studentName}
-                                    </span>
-                                    <span className="text-[10px] font-mono text-zinc-400 block truncate">
-                                      {ex.targetBelt?.split(' (')[0]} · Status: {ex.status.toUpperCase()} {ex.grade ? `(${ex.grade})` : ''}
-                                    </span>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => setSelectedExamSessionId(sheetId)}
-                                    className="bg-yellow-500 hover:bg-yellow-400 text-slate-950 font-heading font-black text-[10px] uppercase tracking-wider px-3 py-2 rounded-lg transition-all cursor-pointer shrink-0 whitespace-nowrap"
-                                  >
-                                    Open This Sheet →
-                                  </button>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        ) : (
-                          <p className="text-xs text-zinc-400 font-mono py-1">
-                            No exam registration matched "{adminExamHelperQuery}". Open an Exam Sheet block below to use the 1-Click Walk-In Desk.
-                          </p>
-                        )}
-                      </div>
-                    );
-                  })()}
-                </div>
-
-                {/* SECTION 1: CURRENT & SCHEDULED EXAM SHEET BLOCKS */}
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h4 className="font-heading font-black text-xs sm:text-sm uppercase text-white tracking-wider">
-                      1. Scheduled & Upcoming Exam Sheet Blocks ({examSchedules.length})
-                    </h4>
-                    <span className="text-[11px] text-zinc-400 font-mono">
-                      Student lists stay closed until you click "Open Exam Sheet"
-                    </span>
-                  </div>
-
-                  {schedulesLoading ? (
-                    <SchedulesGridSkeleton />
-                  ) : examSchedules.length === 0 ? (
-                    <div className="bg-slate-905 border border-zinc-900 rounded-2xl p-10 text-center space-y-3">
-                      <Calendar className="w-8 h-8 text-yellow-500 mx-auto" />
-                      <h5 className="font-heading font-black text-sm uppercase text-white">
-                        No Scheduled Belt Exam Sheet Created Yet
-                      </h5>
-                      <p className="text-xs text-zinc-400 max-w-md mx-auto">
-                        Click the button below to create a new Belt Exam Sheet for your upcoming exam date. Registration will stay OFF until you turn it ON.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={openCreateScheduleModal}
-                        className="bg-yellow-500 hover:bg-yellow-400 text-slate-950 font-heading font-black text-xs uppercase tracking-wider px-5 py-2.5 rounded-xl transition-all inline-flex items-center gap-2 cursor-pointer"
-                      >
-                        <Plus className="w-4 h-4 text-slate-950 stroke-[3px]" />
-                        <span>+ Create New Belt Exam Sheet</span>
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                      {examSchedules.map((sched) => {
-                        const sheetExamsList = exams.filter(e => resolveExamSessionId(e) === sched.id);
-                        const sheetCount = sheetExamsList.length;
-                        const presentCount = sheetExamsList.filter(e => e.checkedIn).length;
-                        const gradedCount = sheetExamsList.filter(e => e.status === 'passed' || e.status === 'failed').length;
-                        const publishedCount = sheetExamsList.filter(e => (e.status === 'passed' || e.status === 'failed') && e.isPublished).length;
-
-                        const regOn = isSheetRegistrationOn(sched);
-                        const checkInOn = isSheetCheckInOn(sched);
-                        const resultsOn = isSheetResultsPublishedOn(sched, sheetExamsList);
-
-                        return (
-                          <div
-                            key={sched.id}
-                            className={`bg-slate-905 border rounded-2xl p-5 flex flex-col justify-between space-y-4 shadow-xl transition-all ${
-                              regOn
-                                ? 'border-emerald-500/50 ring-1 ring-emerald-500/20'
-                                : 'border-zinc-900 hover:border-zinc-800'
-                            }`}
-                          >
-                            {/* Block Top Header */}
-                            <div className="space-y-3">
-                              <div className="flex items-start justify-between gap-3">
-                                <div className="text-left space-y-1">
-                                  <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono">
-                                    <span className="text-yellow-500 font-bold uppercase">
-                                      {sched.beltLevel?.includes('All Belt Levels') ? 'All Belt Levels' : sched.beltLevel?.split(' (')[0]}
-                                    </span>
-                                    <span aria-hidden="true" className="text-zinc-600">·</span>
-                                    <span className={regOn ? 'text-emerald-400 font-bold' : 'text-zinc-400'}>
-                                      {regOn ? 'Registration ON' : 'Registration OFF'}
-                                    </span>
-                                    <span aria-hidden="true" className="text-zinc-600">·</span>
-                                    <span className={resultsOn ? 'text-purple-300 font-bold' : 'text-zinc-400'}>
-                                      {resultsOn ? 'Results Published (ON)' : 'Results Hidden (OFF)'}
-                                    </span>
-                                  </div>
-                                  <h4 className="font-title text-lg font-black text-white uppercase tracking-tight flex items-center gap-2">
-                                    <Calendar className="w-4 h-4 text-yellow-500 shrink-0" />
-                                    <span>{sched.examDate}</span>
-                                  </h4>
-                                  <p className="text-xs font-mono text-zinc-400 flex items-center gap-1.5">
-                                    <MapPin className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                                    <span className="truncate">{sched.venueDetails}</span>
-                                  </p>
-                                </div>
-
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => openEditScheduleModal(sched)}
-                                    className="p-2 bg-zinc-900 border border-zinc-800 hover:border-yellow-500/40 text-zinc-400 hover:text-yellow-400 rounded-lg transition-all cursor-pointer"
-                                    title="Edit Exam Sheet Date or Venue"
-                                  >
-                                    <Edit2 className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteSchedule(sched.id)}
-                                    className="p-2 bg-zinc-900 border border-zinc-800 hover:border-red-500/40 text-zinc-400 hover:text-red-400 rounded-lg transition-all cursor-pointer"
-                                    title="Delete Exam Sheet"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </div>
-
-                              {/* Compact Tabular Counters Row */}
-                              <div className="grid grid-cols-4 gap-2 bg-slate-950 border border-zinc-850 rounded-xl p-3 text-left">
-                                <div>
-                                  <span className="text-[9px] font-mono uppercase text-zinc-500 block">Registered</span>
-                                  <span className="font-heading font-black text-sm text-white tabular-nums">{sheetCount}</span>
-                                </div>
-                                <div>
-                                  <span className="text-[9px] font-mono uppercase text-zinc-500 block">Present</span>
-                                  <span className="font-heading font-black text-sm text-emerald-400 tabular-nums">{presentCount}</span>
-                                </div>
-                                <div>
-                                  <span className="text-[9px] font-mono uppercase text-zinc-500 block">Graded</span>
-                                  <span className="font-heading font-black text-sm text-yellow-400 tabular-nums">{gradedCount}</span>
-                                </div>
-                                <div>
-                                  <span className="text-[9px] font-mono uppercase text-zinc-500 block">Published</span>
-                                  <span className="font-heading font-black text-sm text-purple-300 tabular-nums">{publishedCount}</span>
-                                </div>
-                              </div>
-
-                              {/* 3 Simple ON / OFF Switches & Share Links */}
-                              <div className="bg-slate-950/90 border border-zinc-850 rounded-xl p-3.5 space-y-2.5 text-left">
-                                {/* Row 1: Exam Registration ON / OFF + Reg Link */}
-                                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-zinc-900">
-                                  <div>
-                                    <span className="text-[11px] font-heading font-black uppercase text-white block">
-                                      1. Exam Registration Form
-                                    </span>
-                                    <span className="text-[10px] text-zinc-400 block">
-                                      {regOn ? 'OPEN — Parents can register on website' : 'CLOSED — Website registration locked'}
-                                    </span>
-                                  </div>
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleToggleSheetRegistration(sched)}
-                                      className={`px-3 py-1.5 rounded-lg text-[10px] font-heading font-black uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap ${
-                                        regOn
-                                          ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md'
-                                          : 'bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300'
-                                      }`}
-                                    >
-                                      {regOn ? 'Registration: ON' : 'Registration: OFF'}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleCopyExamRegistrationLink(sched.id)}
-                                      className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-yellow-400 text-[10px] font-heading font-black uppercase tracking-wider flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                                      title="Copy direct registration link for this exam sheet"
-                                    >
-                                      <Copy className="w-3 h-3" />
-                                      <span>{copiedSchedId === sched.id ? 'Copied!' : 'Copy Reg Link'}</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const directLink = `${window.location.origin}${window.location.pathname}#belt-exam?sessionId=${encodeURIComponent(sched.id)}`;
-                                        const msg = `🥋 *LIONS KARATE CLUB PUNE - BELT EXAM REGISTRATION*\n\nDear Parent,\nRegistration is open for the upcoming Belt Grading Examination!\n\n📅 *Exam Date:* ${sched.examDate}\n📍 *Venue:* ${sched.venueDetails || 'Main Dojo'}\n🎯 *Target:* ${sched.beltLevel}\n\n👉 *Tap the link below to register your child online:*\n${directLink}\n\n_Note: Please enter your child's School Name accurately for certificate printing._`;
-                                        window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
-                                      }}
-                                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-emerald-300 text-[10px] font-heading font-black uppercase tracking-wider flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                                      title="Share registration link on WhatsApp"
-                                    >
-                                      <Share2 className="w-3 h-3" />
-                                      <span>WhatsApp Reg Link</span>
-                                    </button>
-                                  </div>
-                                </div>
-
-                                {/* Row 2: Exam Day Check-In ON / OFF */}
-                                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-zinc-900">
-                                  <div>
-                                    <span className="text-[11px] font-heading font-black uppercase text-white block">
-                                      2. Exam Day Gate QR Check-In
-                                    </span>
-                                    <span className="text-[10px] text-zinc-400 block">
-                                      {checkInOn ? 'ON — Parents can scan Gate QR to mark Present' : 'OFF — Gate QR Check-In closed'}
-                                    </span>
-                                  </div>
-                                  <div className="flex items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleToggleSheetCheckIn(sched)}
-                                      className={`px-3 py-1.5 rounded-lg text-[10px] font-heading font-black uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap ${
-                                        checkInOn
-                                          ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md'
-                                          : 'bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300'
-                                      }`}
-                                    >
-                                      {checkInOn ? 'Check-In: ON' : 'Check-In: OFF'}
-                                    </button>
-                                  </div>
-                                </div>
-
-                                {/* Row 3: Publish Results ON / OFF + Result Link */}
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <div>
-                                    <span className="text-[11px] font-heading font-black uppercase text-white block">
-                                      3. Publish Exam Results
-                                    </span>
-                                    <span className="text-[10px] text-zinc-400 block">
-                                      {resultsOn ? 'ON — Results & certificates live for parents' : 'OFF — Results hidden until you publish'}
-                                    </span>
-                                  </div>
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleToggleSheetResultsPublish(sched, sched.id)}
-                                      className={`px-3 py-1.5 rounded-lg text-[10px] font-heading font-black uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap ${
-                                        resultsOn
-                                          ? 'bg-purple-500 hover:bg-purple-400 text-slate-950 shadow-md'
-                                          : 'bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300'
-                                      }`}
-                                    >
-                                      {resultsOn ? 'Results: ON' : 'Results: OFF'}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const resultUrl = `${window.location.origin}${window.location.pathname}#check-results?sessionId=${encodeURIComponent(sched.id)}`;
-                                        const msg = `🥋 *LIONS KARATE CLUB PUNE - BELT EXAM RESULTS (${sched.examDate})* 🥋\n\nDear Parents & Students,\nThe official Karate Belt Grading Exam results for *${sched.examDate}* are now published!\n\n👇 *Tap the link below and enter your Student Roll ID to view your scorecard & download your certificate:*\n${resultUrl}\n\nOSS! 🥋`;
-                                        if (navigator.clipboard) {
-                                          navigator.clipboard.writeText(msg).catch(() => {});
-                                        }
-                                        window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
-                                      }}
-                                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-emerald-300 text-[10px] font-heading font-black uppercase tracking-wider flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                                      title="Share this exam sheet's result checking link on WhatsApp"
-                                    >
-                                      <MessageCircle className="w-3 h-3" />
-                                      <span>Share Result Link</span>
-                                    </button>
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* Primary Open Sheet Button */}
-                            <button
-                              type="button"
-                              onClick={() => setSelectedExamSessionId(sched.id)}
-                              className="w-full bg-yellow-500 hover:bg-yellow-400 text-slate-950 font-heading font-black text-xs uppercase tracking-wider py-3 px-4 rounded-xl transition-all flex items-center justify-center gap-2 shadow-md cursor-pointer"
-                            >
-                              <span>Open Exam Sheet & Student List ({sheetCount} Students) →</span>
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
+                      {examSchedules.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.examDate}
+                        </option>
+                      ))}
+                    </select>
                   )}
                 </div>
 
-                {/* SECTION 2: PAST & ARCHIVED EXAM BLOCKS (KEPT CLOSED SO OLD DATA NEVER MIXES) */}
-                <div className="space-y-3 pt-4 border-t border-zinc-900">
-                  <div className="flex items-center justify-between">
-                    <h4 className="font-heading font-black text-xs sm:text-sm uppercase text-zinc-300 tracking-wider">
-                      2. Past & Archived Exam Blocks (Kept Closed by Default)
-                    </h4>
-                    <span className="text-[11px] text-zinc-500 font-mono">
-                      Old records stay locked inside this block unless you open it
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                    {/* Past Exams Archive Block */}
-                    <div className="bg-slate-905 border border-zinc-900 hover:border-zinc-800 rounded-2xl p-5 flex flex-col justify-between space-y-4">
-                      <div className="space-y-2 text-left">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[10px] font-mono font-bold uppercase text-amber-400">
-                            Closed Historical Vault · Registration OFF
-                          </span>
-                          <span className="text-xs font-mono font-bold text-amber-400 tabular-nums">
-                            {archiveExamsCount} Past Records
-                          </span>
-                        </div>
-                        <h5 className="font-title text-base font-black text-white uppercase">
-                          Past Exams Archive Sheet
-                        </h5>
-                        <p className="text-xs text-zinc-400 leading-relaxed">
-                          Contains all {archiveExamsCount} previous student belt exam records safely separated from your new exam sheets. Click below only when you want to view or edit past exam records.
-                        </p>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2 pt-2">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedExamSessionId(PAST_EXAMS_ARCHIVE_ID)}
-                          className="flex-1 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-white font-heading font-black text-xs uppercase tracking-wider py-2.5 px-4 rounded-xl transition-all cursor-pointer whitespace-nowrap"
-                        >
-                          Open Past Archive Sheet ({archiveExamsCount} Students) →
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* All Combined Database Block */}
-                    <div className="bg-slate-905 border border-zinc-900 hover:border-zinc-800 rounded-2xl p-5 flex flex-col justify-between space-y-4">
-                      <div className="space-y-2 text-left">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[10px] font-mono font-bold uppercase text-zinc-400">
-                            Complete Master Database View
-                          </span>
-                          <span className="text-xs font-mono font-bold text-zinc-300 tabular-nums">
-                            {exams.length} Total Records
-                          </span>
-                        </div>
-                        <h5 className="font-title text-base font-black text-white uppercase">
-                          All Exam Sheets Combined
-                        </h5>
-                        <p className="text-xs text-zinc-400 leading-relaxed">
-                          View or export every exam registration across all past and upcoming exam dates in a single master table.
-                        </p>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2 pt-2">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedExamSessionId('all')}
-                          className="flex-1 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 hover:text-white font-heading font-black text-xs uppercase tracking-wider py-2.5 px-4 rounded-xl transition-all cursor-pointer whitespace-nowrap"
-                        >
-                          Open Combined Master Sheet ({exams.length} Students) →
-                        </button>
-                      </div>
-                    </div>
-                  </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {nonLatestExams.length > 0 && latestScheduleObj && (
+                    <button
+                      type="button"
+                      onClick={handleCleanupNonLatestExams}
+                      className="bg-[#FBEAEA] hover:bg-[#F6D5D5] border border-[#E2B2B2] text-[#881337] font-heading font-bold text-xs px-3.5 py-2 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      title="Keep only the last belt exam and permanently remove unlinked/old records"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remove Old ({nonLatestExams.length})</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={openCreateScheduleModal}
+                    className="bg-[#1C1917] hover:bg-[#2E2722] text-[#FAF6EE] font-heading font-black text-xs uppercase tracking-wider px-4 py-2 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>New Exam</span>
+                  </button>
                 </div>
               </div>
-            )}
 
-            {/* =====================================================================================
-                LEVEL 2: SINGLE OPENED EXAM SHEET VIEW (ONLY SHOWN WHEN SENSEI CLICKS "OPEN SHEET")
-               ===================================================================================== */}
-            {selectedExamSessionId && (
-              <div className="space-y-6">
-                {/* Top Navigation & Opened Sheet Header Bar */}
-                <div className="bg-slate-905 border border-yellow-500/40 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xl">
-                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3.5 border-b border-zinc-900">
-                    <div className="flex flex-wrap items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedExamSessionId('')}
-                        className="bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-white font-heading font-black text-xs uppercase tracking-wider px-3.5 py-2.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        <span>← Back to All Exam Sheet Blocks</span>
-                      </button>
+              {/* SINGLE UNIFIED CLEAN BEIGE BOX */}
+              <div className="bg-[#FAF6EE] border border-[#DCD0BD] rounded-2xl shadow-sm overflow-hidden">
+                {schedulesLoading ? (
+                  <div className="p-10 text-center text-sm font-medium text-[#574D43]">
+                    Loading Belt Exam details...
+                  </div>
+                ) : !selectedScheduleObj ? (
+                  <div className="p-10 text-center space-y-4">
+                    <Calendar className="w-8 h-8 text-[#92400E] mx-auto" />
+                    <div className="space-y-1">
+                      <h3 className="font-heading font-black text-base uppercase text-[#181411]">
+                        No Belt Exam Created Yet
+                      </h3>
+                      <p className="text-xs text-[#574D43] max-w-md mx-auto">
+                        Click New Exam on top to create your Belt Exam sheet and manage registration, check-in, and results.
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    {/* 1. EXAM HEADER BAR */}
+                    <div className="p-5 sm:p-6 border-b border-[#E5DAC8] flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-left">
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-[#574D43]">
+                          <span className="uppercase tracking-wider font-heading font-black text-[#7C2D12]">
+                            {selectedScheduleObj.beltLevel?.includes('All Belt Levels')
+                              ? 'All Belt Levels'
+                              : selectedScheduleObj.beltLevel?.split(' (')[0]}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className={regOn ? 'text-[#15803D] font-bold' : 'text-[#574D43]'}>
+                            {regOn ? 'Registration Open' : 'Registration Closed'}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className={resultsOn ? 'text-[#1D4ED8] font-bold' : 'text-[#574D43]'}>
+                            {resultsOn ? 'Results Published' : 'Results Hidden'}
+                          </span>
+                        </div>
 
-                      <div className="text-left">
-                        <span className="text-[10px] font-mono font-bold uppercase tracking-widest text-yellow-500 block">
-                          Opened Exam Date Sheet · Isolated Student & School Data
-                        </span>
-                        <h3 className="font-heading font-black text-base sm:text-lg uppercase text-white tracking-wide">
-                          {selectedScheduleObj
-                            ? `${selectedScheduleObj.examDate}`
-                            : activeSelectedSessionId === PAST_EXAMS_ARCHIVE_ID
-                            ? 'Past Exams Archive Sheet'
-                            : 'All Exam Sheets Combined'}
+                        <h3 className="font-title text-xl sm:text-2xl font-black text-[#181411] uppercase tracking-tight flex items-center gap-2">
+                          <Calendar className="w-5 h-5 text-[#92400E] shrink-0" />
+                          <span>{selectedScheduleObj.examDate}</span>
                         </h3>
-                        <p className="text-[11px] text-zinc-400 font-mono">
-                          {selectedScheduleObj
-                            ? `${selectedScheduleObj.beltLevel} · ${selectedScheduleObj.venueDetails} · ${sessionExams.length} Registered Students`
-                            : `${sessionExams.length} Student Records in this sheet`}
+
+                        <p className="text-xs text-[#44403C] flex items-center gap-1.5 font-medium">
+                          <MapPin className="w-3.5 h-3.5 text-[#78716C] shrink-0" />
+                          <span className="truncate">{selectedScheduleObj.venueDetails}</span>
                         </p>
                       </div>
-                    </div>
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={handleDownloadExamsCSV}
-                        className="bg-yellow-500/15 hover:bg-yellow-500 text-yellow-400 hover:text-slate-950 border border-yellow-500/30 px-3.5 py-2.5 rounded-xl text-xs font-heading font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                      >
-                        <Download className="w-4 h-4" />
-                        <span>Download Sheet (Excel/CSV)</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setBulkGradingModalOpen(true)}
-                        className="bg-amber-500 hover:bg-amber-400 text-slate-950 px-3.5 py-2.5 rounded-xl text-xs font-heading font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-md"
-                      >
-                        <Award className="w-4 h-4 text-slate-950 stroke-[2.5]" />
-                        <span>⚡ Bulk Grade Sheet</span>
-                      </button>
-
-                      {selectedScheduleObj && (
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <button
                           type="button"
                           onClick={() => openEditScheduleModal(selectedScheduleObj)}
-                          className="bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-white px-3 py-2.5 rounded-xl text-xs font-heading font-black uppercase tracking-wider flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          className="bg-[#EFE7DA] hover:bg-[#E5DAC8] border border-[#D4C6B1] text-[#1C1917] font-heading font-bold text-xs px-3 py-2 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          title="Edit Exam Details"
                         >
                           <Edit2 className="w-3.5 h-3.5" />
-                          <span>Edit Sheet</span>
+                          <span>Edit</span>
                         </button>
-                      )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSchedule(selectedScheduleObj.id)}
+                          className="bg-[#EFE7DA] hover:bg-[#FBEAEA] border border-[#D4C6B1] hover:border-[#DCA3A3] text-[#44403C] hover:text-[#991B1B] font-heading font-bold text-xs px-3 py-2 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          title="Delete Exam"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
                     </div>
-                  </div>
 
-                  {/* 3 Simple Master [ ON / OFF ] Switches for the Opened Exam Sheet */}
-                  {selectedScheduleObj ? (() => {
-                    const regOn = isSheetRegistrationOn(selectedScheduleObj);
-                    const checkInOn = isSheetCheckInOn(selectedScheduleObj);
-                    const resultsOn = isSheetResultsPublishedOn(selectedScheduleObj, sessionExams);
+                    {/* 2. CLEAN METRICS ROW (ZERO NESTED CARDS) */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E5DAC8] border-b border-[#E5DAC8] bg-[#F5EFE4] text-left">
+                      <div className="px-5 py-3.5">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#574D43] block">
+                          Registered
+                        </span>
+                        <span className="font-heading font-black text-xl text-[#181411] tabular-nums">
+                          {sessionExams.length}
+                        </span>
+                      </div>
+                      <div className="px-5 py-3.5">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#574D43] block">
+                          Present
+                        </span>
+                        <span className="font-heading font-black text-xl text-[#15803D] tabular-nums">
+                          {presentCount}
+                        </span>
+                      </div>
+                      <div className="px-5 py-3.5">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#574D43] block">
+                          Graded
+                        </span>
+                        <span className="font-heading font-black text-xl text-[#92400E] tabular-nums">
+                          {gradedCount}
+                        </span>
+                      </div>
+                      <div className="px-5 py-3.5">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#574D43] block">
+                          Published
+                        </span>
+                        <span className="font-heading font-black text-xl text-[#1D4ED8] tabular-nums">
+                          {publishedCount}
+                        </span>
+                      </div>
+                    </div>
 
-                    return (
-                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
-                        {/* Switch 1: Exam Registration ON / OFF */}
-                        <div className={`p-3.5 rounded-xl border text-left flex flex-col justify-between gap-3 ${
-                          regOn ? 'bg-emerald-950/20 border-emerald-500/40' : 'bg-slate-950 border-zinc-850'
-                        }`}>
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <span className="text-[10px] font-mono font-bold uppercase text-zinc-400 block">
-                                Switch 1 · Website Form
-                              </span>
-                              <span className="font-heading font-black text-xs uppercase text-white block mt-0.5">
-                                Exam Registration: {regOn ? 'ON (Open)' : 'OFF (Closed)'}
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleSheetRegistration(selectedScheduleObj)}
-                              className={`px-3 py-1.5 rounded-lg text-[10px] font-heading font-black uppercase tracking-wider transition-all cursor-pointer shrink-0 whitespace-nowrap ${
-                                regOn
-                                  ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md'
-                                  : 'bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200'
-                              }`}
-                            >
-                              {regOn ? 'Turn OFF' : 'Turn ON'}
-                            </button>
+                    {/* 3. WORKFLOW CONTROLS (3 CLEAN INLINE ROWS INSIDE THE SAME BOX) */}
+                    <div className="divide-y divide-[#E5DAC8] border-b border-[#E5DAC8] text-left">
+                      {/* Switch 1: Registration */}
+                      <div className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div>
+                          <span className="font-heading font-black text-xs uppercase text-[#181411] block">
+                            1. Exam Registration Form
+                          </span>
+                          <span className="text-xs text-[#44403C]">
+                            {regOn ? 'Open — Parents can register on the website' : 'Closed — Public registration form is locked'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleSheetRegistration(selectedScheduleObj)}
+                            className={`px-3.5 py-1.5 rounded-lg text-xs font-heading font-black uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap ${
+                              regOn
+                                ? 'bg-[#15803D] hover:bg-[#166534] text-white'
+                                : 'bg-[#EFE7DA] hover:bg-[#E4D8C5] border border-[#CEBFA9] text-[#1C1917]'
+                            }`}
+                          >
+                            {regOn ? 'Registration: ON' : 'Registration: OFF'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyExamRegistrationLink(selectedScheduleObj.id)}
+                            className="px-3 py-1.5 rounded-lg bg-[#EFE7DA] hover:bg-[#E4D8C5] border border-[#D4C6B1] text-[#1C1917] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <Copy className="w-3.5 h-3.5 text-[#7C2D12]" />
+                            <span>{copiedSchedId === selectedScheduleObj.id ? 'Copied!' : 'Copy Link'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const directLink = `${window.location.origin}${window.location.pathname}#belt-exam?sessionId=${encodeURIComponent(selectedScheduleObj.id)}`;
+                              const msg = `🥋 *LIONS KARATE CLUB PUNE - BELT EXAM REGISTRATION*\n\nDear Parent,\nRegistration is open for the upcoming Belt Grading Examination!\n\n📅 *Exam Date:* ${selectedScheduleObj.examDate}\n📍 *Venue:* ${selectedScheduleObj.venueDetails || 'Main Dojo'}\n🎯 *Target:* ${selectedScheduleObj.beltLevel}\n\n👉 *Tap the link below to register your child online:*\n${directLink}\n\n_Note: Please enter your child's School Name accurately for certificate printing._`;
+                              window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-[#E5F2E8] hover:bg-[#D2EBD8] border border-[#9ECAA8] text-[#14532D] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                            <span>WhatsApp</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Switch 2: Exam Day Check-In */}
+                      <div className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div>
+                          <span className="font-heading font-black text-xs uppercase text-[#181411] block">
+                            2. Exam Day Gate QR Check-In
+                          </span>
+                          <span className="text-xs text-[#44403C]">
+                            {checkInOn ? 'Live — Gate QR Check-In & Examiner portal unlocked' : 'Off — Gate QR Check-In is closed'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleSheetCheckIn(selectedScheduleObj)}
+                            className={`px-3.5 py-1.5 rounded-lg text-xs font-heading font-black uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap ${
+                              checkInOn
+                                ? 'bg-[#15803D] hover:bg-[#166534] text-white'
+                                : 'bg-[#EFE7DA] hover:bg-[#E4D8C5] border border-[#CEBFA9] text-[#1C1917]'
+                            }`}
+                          >
+                            {checkInOn ? 'Check-In: ON' : 'Check-In: OFF'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handlePrintQRCheckIn}
+                            className="px-3 py-1.5 rounded-lg bg-[#EFE7DA] hover:bg-[#E4D8C5] border border-[#D4C6B1] text-[#1C1917] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <Printer className="w-3.5 h-3.5 text-[#7C2D12]" />
+                            <span>Print Gate QR</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => window.open(`${window.location.origin}/#checkin`, '_blank')}
+                            className="px-3 py-1.5 rounded-lg bg-[#EFE7DA] hover:bg-[#E4D8C5] border border-[#D4C6B1] text-[#1C1917] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5 text-[#574D43]" />
+                            <span>Check-In Page</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Switch 3: Publish Results */}
+                      <div className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div>
+                          <span className="font-heading font-black text-xs uppercase text-[#181411] block">
+                            3. Publish Exam Results
+                          </span>
+                          <span className="text-xs text-[#44403C]">
+                            {resultsOn ? 'Published — Results & certificates live for parents' : 'Hidden — Results stay draft until you publish'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleSheetResultsPublish(selectedScheduleObj, selectedScheduleObj.id)}
+                            className={`px-3.5 py-1.5 rounded-lg text-xs font-heading font-black uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap ${
+                              resultsOn
+                                ? 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-white'
+                                : 'bg-[#EFE7DA] hover:bg-[#E4D8C5] border border-[#CEBFA9] text-[#1C1917]'
+                            }`}
+                          >
+                            {resultsOn ? 'Results: ON' : 'Results: OFF'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const resultUrl = `${window.location.origin}${window.location.pathname}#check-results?sessionId=${encodeURIComponent(selectedScheduleObj.id)}`;
+                              const msg = `🥋 *LIONS KARATE CLUB PUNE - BELT EXAM RESULTS (${selectedScheduleObj.examDate})* 🥋\n\nDear Parents & Students,\nThe official Karate Belt Grading Exam results for *${selectedScheduleObj.examDate}* are now published!\n\n👇 *Tap the link below and enter your Student Roll ID to view your scorecard & download your certificate:*\n${resultUrl}\n\nOSS! 🥋`;
+                              if (navigator.clipboard) {
+                                navigator.clipboard.writeText(msg).then(() => {
+                                  setSessionFeedbackMsg({ type: 'success', text: 'Result Link & WhatsApp message copied!' });
+                                  setTimeout(() => setSessionFeedbackMsg(null), 3500);
+                                }).catch(() => {});
+                              }
+                              window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-[#E5F2E8] hover:bg-[#D2EBD8] border border-[#9ECAA8] text-[#14532D] text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            <span>Share Result Link</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 4. FILTER BAR & "OPEN EXAM DATA" BUTTON (STUDENT DETAILS STAY HIDDEN BY DEFAULT) */}
+                    <div className="p-5 bg-[#F5EFE4] space-y-3 text-left">
+                      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                        {/* Filter Controls — picking any filter automatically reveals matching results */}
+                        <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5 flex-1">
+                          <div className="relative flex-1 min-w-[210px]">
+                            <Search className="w-4 h-4 text-[#78716C] absolute left-3 top-2.5 pointer-events-none" />
+                            <input
+                              type="text"
+                              value={examSearch}
+                              onChange={(e) => setExamSearch(e.target.value)}
+                              placeholder="Filter by Roll ID, Student Name, School..."
+                              className="w-full bg-[#FAF6EE] border border-[#D4C6B1] focus:border-[#7C2D12] rounded-xl py-2 pl-9 pr-8 text-xs font-medium text-[#181411] placeholder:text-[#78716C] focus:outline-none"
+                            />
+                            {examSearch && (
+                              <button
+                                type="button"
+                                onClick={() => setExamSearch('')}
+                                className="absolute right-2.5 top-2 text-[#574D43] hover:text-[#181411] text-xs font-bold cursor-pointer"
+                              >
+                                ✕
+                              </button>
+                            )}
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-zinc-900">
-                            <button
-                              type="button"
-                              onClick={() => handleCopyExamRegistrationLink(selectedScheduleObj.id)}
-                              className="bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-yellow-400 text-[10px] font-heading font-black uppercase tracking-wider px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          <div className="flex items-center gap-2">
+                            <Filter className="w-3.5 h-3.5 text-[#574D43] shrink-0" />
+                            <select
+                              value={examAttendanceFilter}
+                              onChange={(e: any) => setExamAttendanceFilter(e.target.value)}
+                              aria-label="Filter by Attendance"
+                              className="bg-[#FAF6EE] border border-[#D4C6B1] focus:border-[#7C2D12] rounded-xl py-2 px-3 text-xs font-semibold text-[#181411] focus:outline-none cursor-pointer"
                             >
-                              <Copy className="w-3 h-3" />
-                              <span>{copiedSchedId === selectedScheduleObj.id ? 'Copied!' : 'Copy Reg Link'}</span>
-                            </button>
+                              <option value="all">Attendance: All ({sessionExams.length})</option>
+                              <option value="present">Present ({presentCount})</option>
+                              <option value="absent">Absent ({absentCount})</option>
+                            </select>
+
+                            <select
+                              value={examStatusFilter}
+                              onChange={(e: any) => setExamStatusFilter(e.target.value)}
+                              aria-label="Filter by Result Status"
+                              className="bg-[#FAF6EE] border border-[#D4C6B1] focus:border-[#7C2D12] rounded-xl py-2 px-3 text-xs font-semibold text-[#181411] focus:outline-none cursor-pointer"
+                            >
+                              <option value="all">Result: All Status</option>
+                              <option value="pending">Pending Approval</option>
+                              <option value="approved">Slot Approved</option>
+                              <option value="passed">Passed</option>
+                              <option value="failed">Requires Review</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Action Buttons */}
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isExamDataVisible) {
+                                setShowExamStudentData(false);
+                                setShowWalkInDesk(false);
+                                setExamSearch('');
+                                setExamAttendanceFilter('all');
+                                setExamStatusFilter('all');
+                              } else {
+                                setShowExamStudentData(true);
+                              }
+                            }}
+                            className="bg-[#1C1917] hover:bg-[#2E2722] text-[#FAF6EE] font-heading font-black text-xs uppercase tracking-wider px-4 py-2.5 rounded-xl transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                          >
+                            <Eye className="w-4 h-4" />
+                            <span>
+                              {isExamDataVisible
+                                ? 'Hide Exam Data'
+                                : `Open Exam Data (${sessionExams.length})`}
+                            </span>
+                            {isExamDataVisible ? (
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowWalkInDesk((prev) => !prev);
+                              if (!showWalkInDesk) setShowExamStudentData(true);
+                            }}
+                            className={`px-3 py-2.5 rounded-xl border text-xs font-heading font-bold uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap ${
+                              showWalkInDesk
+                                ? 'bg-[#7C2D12] text-white border-[#7C2D12]'
+                                : 'bg-[#FAF6EE] hover:bg-[#EFE7DA] border-[#D4C6B1] text-[#1C1917]'
+                            }`}
+                          >
+                            + Walk-In
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setBulkGradingModalOpen(true)}
+                            className="bg-[#FAF6EE] hover:bg-[#EFE7DA] border border-[#D4C6B1] text-[#1C1917] px-3 py-2.5 rounded-xl text-xs font-heading font-bold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <Award className="w-3.5 h-3.5 text-[#92400E]" />
+                            <span>Bulk Grade</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleDownloadExamsCSV}
+                            className="bg-[#FAF6EE] hover:bg-[#EFE7DA] border border-[#D4C6B1] text-[#1C1917] px-3 py-2.5 rounded-xl text-xs font-heading font-bold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          >
+                            <Download className="w-3.5 h-3.5 text-[#574D43]" />
+                            <span>CSV</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {!isExamDataVisible && (
+                        <p className="text-xs text-[#574D43]">
+                          Student details are hidden to keep this view clean. Click <strong className="text-[#181411]">Open Exam Data</strong> or select any filter above to view matching results.
+                        </p>
+                      )}
+                    </div>
+
+                    {/* 5. REVEALED EXAM DATA (ONLY SHOWN WHEN "OPEN EXAM DATA" IS CLICKED OR A FILTER IS SELECTED) */}
+                    {isExamDataVisible && (
+                      <div className="border-t border-[#E5DAC8] bg-[#FAF6EE] text-left">
+                        {/* Result Summary Header Strip */}
+                        <div className="px-5 py-3 bg-[#EFE7DA]/70 border-b border-[#E5DAC8] flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-bold text-[#181411] tabular-nums">
+                            Showing {filteredSheetExams.length} of {sessionExams.length} students
+                            {hasActiveExamFilter ? ' (filtered)' : ''}
+                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {hasActiveExamFilter && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setExamSearch('');
+                                  setExamAttendanceFilter('all');
+                                  setExamStatusFilter('all');
+                                }}
+                                className="text-xs font-bold text-[#7C2D12] hover:underline cursor-pointer"
+                              >
+                                Clear Filters
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => {
-                                const directLink = `${window.location.origin}${window.location.pathname}#belt-exam?sessionId=${encodeURIComponent(selectedScheduleObj.id)}`;
-                                const msg = `🥋 *LIONS KARATE CLUB PUNE - BELT EXAM REGISTRATION*\n\nDear Parent,\nRegistration is open for the upcoming Belt Grading Examination!\n\n📅 *Exam Date:* ${selectedScheduleObj.examDate}\n📍 *Venue:* ${selectedScheduleObj.venueDetails || 'Main Dojo'}\n🎯 *Target:* ${selectedScheduleObj.beltLevel}\n\n👉 *Tap the link below to register your child online:*\n${directLink}`;
-                                window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
+                                setShowExamStudentData(false);
+                                setShowWalkInDesk(false);
+                                setExamSearch('');
+                                setExamAttendanceFilter('all');
+                                setExamStatusFilter('all');
                               }}
-                              className="bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-emerald-300 text-[10px] font-heading font-black uppercase tracking-wider px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              className="text-xs font-bold text-[#44403C] hover:text-[#181411] underline cursor-pointer"
                             >
-                              <Share2 className="w-3 h-3" />
-                              <span>WhatsApp Reg Link</span>
+                              Close List
                             </button>
                           </div>
                         </div>
 
-                        {/* Switch 2: Exam Day Check-In ON / OFF */}
-                        <div className={`p-3.5 rounded-xl border text-left flex flex-col justify-between gap-3 ${
-                          checkInOn ? 'bg-emerald-950/20 border-emerald-500/40' : 'bg-slate-950 border-zinc-850'
-                        }`}>
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <span className="text-[10px] font-mono font-bold uppercase text-zinc-400 block">
-                                Switch 2 · Gate QR Attendance
+                        {/* Optional Walk-In Unregistered Dojo Students Section */}
+                        {(showWalkInDesk || rawQ.length > 0) && walkInCandidates.length > 0 && (
+                          <div className="px-5 py-3.5 bg-[#F5EFE4] border-b border-[#E5DAC8] space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-heading font-black uppercase text-[#7C2D12]">
+                                1-Click Walk-In Add (Approved Students Not Yet on This Exam Sheet)
                               </span>
-                              <span className="font-heading font-black text-xs uppercase text-white block mt-0.5">
-                                Exam Day Check-In: {checkInOn ? 'ON (Live)' : 'OFF'}
-                              </span>
+                              {showWalkInDesk && (
+                                <button
+                                  type="button"
+                                  onClick={() => setShowWalkInDesk(false)}
+                                  className="text-xs font-bold text-[#574D43] hover:text-[#181411] cursor-pointer"
+                                >
+                                  Hide Walk-In
+                                </button>
+                              )}
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleSheetCheckIn(selectedScheduleObj)}
-                              className={`px-3 py-1.5 rounded-lg text-[10px] font-heading font-black uppercase tracking-wider transition-all cursor-pointer shrink-0 whitespace-nowrap ${
-                                checkInOn
-                                  ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md'
-                                  : 'bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200'
-                              }`}
-                            >
-                              {checkInOn ? 'Turn OFF' : 'Turn ON'}
-                            </button>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-zinc-900">
-                            <button
-                              type="button"
-                              onClick={handlePrintQRCheckIn}
-                              className="bg-[#FF3B3F] hover:bg-red-600 text-white text-[10px] font-heading font-black uppercase tracking-wider px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                            >
-                              <Printer className="w-3 h-3" />
-                              <span>Print Gate QR Signboard</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => window.open(`${window.location.origin}/#checkin`, '_blank')}
-                              className="bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 text-[10px] font-heading font-black uppercase tracking-wider px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                            >
-                              <ExternalLink className="w-3 h-3" />
-                              <span>Open Check-In Page</span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Switch 3: Publish Results ON / OFF */}
-                        <div className={`p-3.5 rounded-xl border text-left flex flex-col justify-between gap-3 ${
-                          resultsOn ? 'bg-purple-950/20 border-purple-500/40' : 'bg-slate-950 border-zinc-850'
-                        }`}>
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <span className="text-[10px] font-mono font-bold uppercase text-zinc-400 block">
-                                Switch 3 · Parent Result Portal
-                              </span>
-                              <span className="font-heading font-black text-xs uppercase text-white block mt-0.5">
-                                Publish Results: {resultsOn ? 'ON (Published)' : 'OFF (Hidden)'}
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleSheetResultsPublish(selectedScheduleObj, selectedScheduleObj.id)}
-                              className={`px-3 py-1.5 rounded-lg text-[10px] font-heading font-black uppercase tracking-wider transition-all cursor-pointer shrink-0 whitespace-nowrap ${
-                                resultsOn
-                                  ? 'bg-purple-500 hover:bg-purple-400 text-slate-950 shadow-md'
-                                  : 'bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200'
-                              }`}
-                            >
-                              {resultsOn ? 'Turn OFF' : 'Turn ON'}
-                            </button>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-zinc-900">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const generalUrl = `${window.location.origin}${window.location.pathname}#check-results?sessionId=${encodeURIComponent(selectedScheduleObj.id)}`;
-                                const msg = `🥋 *LIONS KARATE CLUB PUNE - CHECK BELT EXAM RESULTS (${selectedScheduleObj.examDate})* 🥋\n\nDear Parents & Students,\nThe official Karate Belt Grading Exam results for *${selectedScheduleObj.examDate}* have been published!\n\n👇 *Click link below and enter your Student Roll ID to view your result & download your official belt certificate:*\n${generalUrl}\n\nOSS! 🥋`;
-                                if (navigator.clipboard) {
-                                  navigator.clipboard.writeText(msg).then(() => {
-                                    setSessionFeedbackMsg({ type: 'success', text: 'Result Link & WhatsApp message copied!' });
-                                    setTimeout(() => setSessionFeedbackMsg(null), 3500);
-                                  }).catch(() => {});
-                                }
-                                window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
-                              }}
-                              className="bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-emerald-300 text-[10px] font-heading font-black uppercase tracking-wider px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                            >
-                              <MessageCircle className="w-3 h-3" />
-                              <span>Share This Sheet's Result Link on WhatsApp</span>
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })() : (
-                    /* Archive or Combined Sheet Control Strip */
-                    <div className="bg-slate-950 border border-zinc-850 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
-                      <span className="text-xs text-zinc-400 font-mono">
-                        Viewing {activeSelectedSessionId === PAST_EXAMS_ARCHIVE_ID ? 'Past Exams Archive (Registration OFF)' : 'All Exam Sheets Combined'}
-                      </span>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleSheetResultsPublish(null, activeSelectedSessionId)}
-                          className="bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/30 text-purple-300 text-[10px] font-heading font-black uppercase tracking-wider px-3 py-1.5 rounded-lg cursor-pointer whitespace-nowrap"
-                        >
-                          Toggle Publish Results (ON / OFF)
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* ADMIN INSTANT ID HELPER & 1-CLICK WALK-IN DESK (SCOPED TO THIS OPENED SHEET) */}
-                <div className="bg-slate-905 border border-yellow-500/30 rounded-2xl p-5 space-y-4 shadow-xl">
-                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                    <div>
-                      <div className="inline-flex items-center gap-1.5 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase tracking-widest text-emerald-400 mb-1">
-                        <span>Admin Instant ID Helper & Walk-In Desk</span>
-                      </div>
-                      <h4 className="font-heading font-black text-sm uppercase text-white tracking-wide">
-                        Check Any Student Result or Add Exam-Day Walk-In to This Sheet
-                      </h4>
-                      <p className="text-[11px] text-zinc-400 mt-0.5">
-                        Type a student's Roll ID (e.g. <code className="text-yellow-400 font-mono">134</code>), name, or phone number below to grade them or add an unregistered dojo student directly onto this sheet.
-                      </p>
-                    </div>
-                    <div className="relative w-full md:w-80 shrink-0">
-                      <Search className="absolute left-3.5 top-3 w-4 h-4 text-yellow-500 pointer-events-none" />
-                      <input
-                        type="text"
-                        value={adminExamHelperQuery}
-                        onChange={(e) => setAdminExamHelperQuery(e.target.value)}
-                        placeholder="Type ID (e.g. 134), Name, or Phone..."
-                        className="w-full bg-slate-950 border border-yellow-500/40 focus:border-yellow-500 rounded-xl py-2.5 pl-10 pr-8 text-xs font-mono text-white placeholder:text-zinc-500 focus:outline-none"
-                      />
-                      {adminExamHelperQuery && (
-                        <button
-                          type="button"
-                          onClick={() => setAdminExamHelperQuery('')}
-                          className="absolute right-2.5 top-2.5 text-zinc-400 hover:text-white text-xs cursor-pointer"
-                        >
-                          ✕
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {adminExamHelperQuery.trim().length > 0 && (() => {
-                    const rawQ = adminExamHelperQuery.trim().toLowerCase();
-                    const digitsOnly = rawQ.replace(/\D/g, '');
-                    const paddedSuffix = digitsOnly.length > 0 && digitsOnly.length <= 4 ? digitsOnly.padStart(3, '0') : '';
-
-                    const matchesQuery = (studentId?: string, fullName?: string, phone?: string) => {
-                      const sId = (studentId || '').toLowerCase();
-                      const sName = (fullName || '').toLowerCase();
-                      const sPhone = (phone || '').toLowerCase();
-                      return (
-                        sId.includes(rawQ) ||
-                        (paddedSuffix && sId.endsWith(`-${paddedSuffix}`)) ||
-                        sName.includes(rawQ) ||
-                        sPhone.includes(rawQ)
-                      );
-                    };
-
-                    const matchedInCurrentSheet = sessionExams.filter(ex =>
-                      matchesQuery(ex.studentId, ex.studentName, ex.parentPhone)
-                    );
-
-                    const matchedInOtherSheets = exams.filter(ex =>
-                      !matchedInCurrentSheet.some(m => m.id === ex.id) &&
-                      matchesQuery(ex.studentId, ex.studentName, ex.parentPhone)
-                    );
-
-                    const matchedUnregisteredAdmissions = admissions.filter(adm =>
-                      adm.status === 'approved' &&
-                      matchesQuery(adm.studentId, adm.fullName, adm.phone) &&
-                      !matchedInCurrentSheet.some(ex =>
-                        (ex.studentId || '').trim().toUpperCase() === (adm.studentId || '').trim().toUpperCase()
-                      )
-                    ).slice(0, 6);
-
-                    return (
-                      <div className="space-y-3 pt-2 border-t border-zinc-850">
-                        {/* 1. Matches already on the current exam sheet */}
-                        {matchedInCurrentSheet.length > 0 && (
-                          <div className="space-y-2">
-                            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-400 block">
-                              ✓ Found on This Opened Exam Sheet ({matchedInCurrentSheet.length})
-                            </span>
-                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                              {matchedInCurrentSheet.map((item: any) => (
-                                <div key={item.id} className="bg-slate-950 border border-emerald-500/30 rounded-xl p-3.5 space-y-2.5 text-left">
-                                  <div className="flex items-start justify-between gap-2">
-                                    <div>
-                                      <div className="flex items-center gap-2">
-                                        <span className="font-mono font-black text-xs text-yellow-500">{item.studentId}</span>
-                                        <span className={`text-[9px] font-heading font-black uppercase px-2 py-0.5 rounded border ${
-                                          item.status === 'passed' ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' :
-                                          item.status === 'failed' ? 'bg-red-500/15 text-red-300 border-red-500/30' :
-                                          'bg-blue-500/15 text-blue-300 border-blue-500/30'
-                                        }`}>
-                                          {item.status.toUpperCase()} {item.grade ? `• Grade ${item.grade}` : ''}
-                                        </span>
-                                        <span className={`text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded ${
-                                          item.isPublished ? 'bg-purple-500/20 text-purple-300' : 'bg-zinc-800 text-zinc-400'
-                                        }`}>
-                                          {item.isPublished ? 'Published: ON' : 'Published: OFF'}
-                                        </span>
-                                      </div>
-                                      <h5 className="font-heading font-black text-sm text-white uppercase mt-1">{item.studentName}</h5>
-                                      <p className="text-[10px] font-mono text-zinc-400">
-                                        {item.currentBelt?.split(' (')[0]} → <strong className="text-emerald-400">{item.targetBelt?.split(' (')[0]}</strong> • Fee: {item.feesStatus || 'Pending'} • {item.checkedIn ? `✓ Present (${item.checkInTime || 'Yes'})` : '✗ Absent'}
-                                      </p>
-                                    </div>
-                                  </div>
-
-                                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        const newCheckedIn = !item.checkedIn;
-                                        const timeString = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-                                        await updateDoc(doc(db, 'exams', item.id), {
-                                          checkedIn: newCheckedIn,
-                                          checkInTime: newCheckedIn ? timeString : null,
-                                          checkInTimestamp: newCheckedIn ? Date.now() : null,
-                                          updatedAt: Date.now()
-                                        });
-                                      }}
-                                      className="bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/30 text-[10px] font-heading font-black uppercase px-2.5 py-1.5 rounded-lg transition-all cursor-pointer whitespace-nowrap"
-                                    >
-                                      {item.checkedIn ? 'Mark Absent' : '✓ Check In Present'}
-                                    </button>
-
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        const newFees = item.feesStatus === 'Paid' ? 'Pending' : 'Paid';
-                                        await updateDoc(doc(db, 'exams', item.id), {
-                                          feesStatus: newFees,
-                                          updatedAt: Date.now()
-                                        });
-                                      }}
-                                      className="bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-yellow-400 text-[10px] font-heading font-black uppercase px-2.5 py-1.5 rounded-lg transition-all cursor-pointer whitespace-nowrap"
-                                    >
-                                      ₹ Fee: {item.feesStatus || 'Pending'}
-                                    </button>
-
-                                    <button
-                                      type="button"
-                                      onClick={() => openGradingModal(item, item.status === 'failed' ? 'failed' : 'passed')}
-                                      className="bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-heading font-black uppercase px-2.5 py-1.5 rounded-lg transition-all cursor-pointer whitespace-nowrap"
-                                    >
-                                      🥋 Score / Edit Grade
-                                    </button>
-
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const sessionParam = item.examScheduleId ? `&sessionId=${encodeURIComponent(item.examScheduleId)}` : '';
-                                        const directUrl = `${window.location.origin}${window.location.pathname}#check-results?studentId=${encodeURIComponent(item.studentId || '')}${sessionParam}`;
-                                        const msg = `🥋 *LIONS KARATE CLUB PUNE - BELT EXAM RESULT* 🥋\n\nDear Parent/Student (${item.studentName}),\nYour karate belt grading exam result for *${item.targetBelt}* (${item.examDate || 'Official Grading'}) is ready!\n\n📊 *Status:* ${(item.status || 'Graded').toUpperCase()}${item.grade ? ` (Grade: ${item.grade})` : ''}\n👇 *Click link to view full scorecard & download certificate:* \n${directUrl}\n\nOSS! 🥋`;
-                                        const phoneClean = (item.parentPhone || '').replace(/\D/g, '');
-                                        const waUrl = phoneClean ? `https://wa.me/${phoneClean}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`;
-                                        window.open(waUrl, '_blank');
-                                      }}
-                                      className="bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-heading font-black uppercase px-2.5 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1 whitespace-nowrap"
-                                    >
-                                      <MessageCircle className="w-3 h-3" />
-                                      <span>Send Result WhatsApp</span>
-                                    </button>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* 2. Approved Dojo Students NOT yet on this sheet -> 1-Click Walk-In Register */}
-                        {matchedUnregisteredAdmissions.length > 0 && (
-                          <div className="space-y-2">
-                            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-yellow-400 block">
-                              ⚡ Dojo Students Not Registered on This Sheet Yet — 1-Click Walk-In Add ({matchedUnregisteredAdmissions.length})
-                            </span>
-                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-                              {matchedUnregisteredAdmissions.map((student) => (
-                                <div key={student.id} className="bg-slate-950 border border-zinc-850 rounded-xl p-3 flex items-center justify-between gap-3 text-left">
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                              {walkInCandidates.map((student) => (
+                                <div
+                                  key={student.id}
+                                  className="bg-[#FAF6EE] border border-[#DCD0BD] rounded-xl p-2.5 flex items-center justify-between gap-2"
+                                >
                                   <div className="min-w-0">
-                                    <div className="flex items-center gap-2">
-                                      <span className="font-mono font-black text-xs text-yellow-500">{student.studentId}</span>
-                                      <span className="text-[10px] text-zinc-400 truncate">{student.branch}</span>
+                                    <div className="flex items-center gap-2 text-xs">
+                                      <span className="font-mono font-black text-[#7C2D12]">{student.studentId}</span>
+                                      <span className="font-bold text-[#181411] uppercase truncate">{student.fullName}</span>
                                     </div>
-                                    <span className="font-heading font-black text-xs text-white uppercase block truncate mt-0.5">
-                                      {student.fullName}
-                                    </span>
-                                    <span className="text-[10px] font-mono text-zinc-400 block">
-                                      Current: {student.beltLevel?.split(' (')[0]} • 📞 {student.phone}
+                                    <span className="text-[11px] text-[#574D43] block truncate">
+                                      {student.beltLevel?.split(' (')[0]} · {student.branch} · {student.phone}
                                     </span>
                                   </div>
-
                                   <button
                                     type="button"
                                     disabled={walkInAddingId === student.id}
                                     onClick={() => handleQuickWalkInRegister(student)}
-                                    className="bg-yellow-500 hover:bg-yellow-400 text-slate-950 font-heading font-black text-[10px] uppercase tracking-wider px-3 py-2 rounded-lg transition-all cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50"
+                                    className="bg-[#1C1917] hover:bg-[#2E2722] text-[#FAF6EE] text-[11px] font-bold px-3 py-1.5 rounded-lg cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50"
                                   >
-                                    {walkInAddingId === student.id ? 'Adding...' : '+ Walk-In & Check-In'}
+                                    {walkInAddingId === student.id ? 'Adding...' : '+ Add Present'}
                                   </button>
                                 </div>
                               ))}
@@ -6461,671 +6191,497 @@ export default function AdminPanel() {
                           </div>
                         )}
 
-                        {/* 3. Matches from other/past exam sheets */}
-                        {matchedInOtherSheets.length > 0 && (
-                          <div className="space-y-1.5">
-                            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-zinc-400 block">
-                              📂 Records Found in Other Exam Sheet Blocks ({matchedInOtherSheets.length})
-                            </span>
-                            <div className="flex flex-wrap gap-2">
-                              {matchedInOtherSheets.slice(0, 6).map((otherEx: any) => {
-                                const otherSheetId = resolveExamSessionId(otherEx);
-                                const otherSched = examSchedules.find(s => s.id === otherSheetId);
-                                const sheetName = otherSched ? otherSched.examDate : 'Past Exams Archive';
-                                return (
-                                  <button
-                                    key={otherEx.id}
-                                    type="button"
-                                    onClick={() => setSelectedExamSessionId(otherSheetId)}
-                                    className="bg-slate-950 hover:bg-slate-900 border border-zinc-800 px-3 py-1.5 rounded-lg text-left text-[10px] font-mono text-zinc-300 cursor-pointer flex items-center gap-2"
-                                  >
-                                    <span className="text-yellow-500 font-bold">{otherEx.studentId}</span>
-                                    <span className="text-white font-bold uppercase">{otherEx.studentName}</span>
-                                    <span className="text-zinc-400">({otherEx.targetBelt?.split(' (')[0]} • {sheetName})</span>
-                                    <span className="text-sky-400 underline">Switch to Sheet →</span>
-                                  </button>
-                                );
-                              })}
-                            </div>
+                        {examsLoading ? (
+                          <div className="p-8 text-center text-xs text-[#574D43]">
+                            Loading exam student records...
                           </div>
-                        )}
+                        ) : (
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-left border-collapse">
+                              <thead>
+                                <tr className="bg-[#EFE7DA] text-[#3D352E] text-[11px] uppercase font-bold tracking-wider border-b border-[#DCD0BD]">
+                                  <th className="py-3 px-4 min-w-[210px]">Student & School</th>
+                                  <th className="py-3 px-4 min-w-[130px]">Branch</th>
+                                  <th className="py-3 px-4 min-w-[130px]">Current → Target Belt</th>
+                                  <th className="py-3 px-4 min-w-[135px]">Attendance & Status</th>
+                                  <th className="py-3 px-4 min-w-[120px]">Grade & Publish</th>
+                                  <th className="py-3 px-4 text-right min-w-[210px]">Actions</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-[#E5DAC8] text-xs">
+                                {filteredSheetExams.map((item: any) => {
+                                  const matchedStudent = admissions.find(adm =>
+                                    (adm.studentId && item.studentId && adm.studentId.trim().toUpperCase() === item.studentId.trim().toUpperCase()) ||
+                                    (adm.fullName && item.studentName && adm.fullName.trim().toLowerCase() === item.studentName.trim().toLowerCase())
+                                  );
+                                  const liveStudentName = matchedStudent?.fullName || item.studentName;
+                                  const liveParentName = matchedStudent?.parentName || item.parentName;
+                                  const liveSchoolName = matchedStudent?.schoolName || item.schoolName;
+                                  const liveParentPhone = matchedStudent?.phone || item.parentPhone;
 
-                        {matchedInCurrentSheet.length === 0 && matchedUnregisteredAdmissions.length === 0 && matchedInOtherSheets.length === 0 && (
-                          <p className="text-xs text-zinc-400 font-mono py-2">
-                            No student or exam record matched "{adminExamHelperQuery}". Try typing just the 3-digit Roll number (e.g. 134) or student first name.
-                          </p>
-                        )}
-                      </div>
-                    );
-                  })()}
-                </div>
-
-                {/* Filter & Attendance View Toggle Bar for This Opened Sheet */}
-                <div className="flex flex-col xl:flex-row gap-4 items-stretch xl:items-center justify-between bg-slate-900/40 border border-zinc-900 p-4.5 rounded-xl overflow-x-auto scrollbar-thin scroll-smooth">
-                  {/* Attendance Mode Segmented Toggle Buttons */}
-                  <div className="flex items-center bg-slate-950 p-1 rounded-xl border border-zinc-850 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setExamAttendanceFilter('all')}
-                      className={`px-3.5 py-1.5 rounded-lg text-[10px] font-heading font-black uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap tabular-nums ${
-                        examAttendanceFilter === 'all'
-                          ? 'bg-yellow-500 text-slate-950 shadow-md font-extrabold'
-                          : 'text-zinc-400 hover:text-white'
-                      }`}
-                    >
-                      All Registered ({sessionExams.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setExamAttendanceFilter('present')}
-                      className={`px-3.5 py-1.5 rounded-lg text-[10px] font-heading font-black uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap tabular-nums ${
-                        examAttendanceFilter === 'present'
-                          ? 'bg-emerald-500 text-slate-950 shadow-md font-extrabold'
-                          : 'text-emerald-400/80 hover:text-emerald-300'
-                      }`}
-                    >
-                      ✓ Present ({sessionExams.filter((e: any) => e.checkedIn).length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setExamAttendanceFilter('absent')}
-                      className={`px-3.5 py-1.5 rounded-lg text-[10px] font-heading font-black uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap tabular-nums ${
-                        examAttendanceFilter === 'absent'
-                          ? 'bg-red-500 text-white shadow-md font-extrabold'
-                          : 'text-red-400/80 hover:text-red-300'
-                      }`}
-                    >
-                      ✗ Absent ({sessionExams.filter((e: any) => !e.checkedIn).length})
-                    </button>
-                  </div>
-
-                  <div className="relative w-full xl:w-72 shrink-0">
-                    <Search className="absolute left-3.5 top-3 w-4 h-4 text-zinc-550 pointer-events-none" />
-                    <input
-                      type="text"
-                      placeholder="Filter this sheet by ID, Name, or School..."
-                      value={examSearch}
-                      onChange={(e) => setExamSearch(e.target.value)}
-                      className="w-full bg-slate-950 border border-zinc-855 py-2 pl-10 pr-4 rounded-lg text-xs font-medium text-white focus:outline-none focus:border-yellow-500 placeholder:text-zinc-650"
-                    />
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-3 shrink-0">
-                    <div className="flex items-center space-x-2 shrink-0">
-                      <span className="text-[10px] text-zinc-500 uppercase font-bold font-mono whitespace-nowrap">STATUS:</span>
-                      <select
-                        value={examStatusFilter}
-                        onChange={(e: any) => setExamStatusFilter(e.target.value)}
-                        className="bg-slate-950 border border-zinc-850 py-2 px-3 rounded-lg text-xs font-medium text-zinc-350 focus:outline-none hover:border-zinc-800"
-                      >
-                        <option value="all">All Submissions</option>
-                        <option value="pending">Review Pending</option>
-                        <option value="approved">Slot Approved</option>
-                        <option value="passed">Completed Passed</option>
-                        <option value="failed">Requires Review</option>
-                      </select>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Absent Students Quick Roster Callout Banner if 'absent' filter is active */}
-                {examAttendanceFilter === 'absent' && (
-                  <div className="bg-red-950/20 border border-red-500/30 rounded-xl p-4 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h4 className="font-heading font-black text-xs uppercase tracking-wider text-red-400">
-                        Absent Candidates List on This Sheet ({sessionExams.filter((e: any) => !e.checkedIn).length} Students)
-                      </h4>
-                      <span className="text-[10px] font-mono text-zinc-400">
-                        Showing students on this sheet who have NOT checked in yet
-                      </span>
-                    </div>
-
-                    {sessionExams.filter((e: any) => !e.checkedIn).length === 0 ? (
-                      <p className="text-xs text-emerald-400 font-bold">All registered students on this sheet are PRESENT! Zero candidates absent.</p>
-                    ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-48 overflow-y-auto pr-1">
-                        {sessionExams
-                          .filter((e: any) => !e.checkedIn)
-                          .map((absentCandidate: any) => (
-                            <div key={absentCandidate.id} className="bg-slate-950 border border-zinc-850 p-2.5 rounded-lg flex items-center justify-between text-left">
-                              <div className="space-y-0.5 min-w-0 pr-2">
-                                <span className="font-heading font-black text-xs text-white uppercase block truncate">
-                                  {absentCandidate.studentName}
-                                </span>
-                                <span className="font-mono text-[10px] text-yellow-500 block">
-                                  ID: {absentCandidate.studentId}
-                                </span>
-                                {absentCandidate.parentPhone && (
-                                  <span className="text-[10px] text-zinc-400 block truncate">
-                                    📞 {absentCandidate.parentPhone}
-                                  </span>
-                                )}
-                              </div>
-                              <button
-                                onClick={async () => {
-                                  try {
-                                    const timeString = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-                                    await updateDoc(doc(db, 'exams', absentCandidate.id), {
-                                      checkedIn: true,
-                                      checkInTime: timeString,
-                                      checkInTimestamp: Date.now(),
-                                      updatedAt: Date.now()
-                                    });
-                                  } catch (err) {
-                                    console.error("Failed to mark present:", err);
-                                  }
-                                }}
-                                className="bg-emerald-600 hover:bg-emerald-500 text-white text-[9px] font-heading font-black uppercase px-2.5 py-1.5 rounded transition-all cursor-pointer shrink-0"
-                              >
-                                Mark Present
-                              </button>
-                            </div>
-                          ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {examsLoading && (
-                  <ExamsTableSkeleton />
-                )}
-
-                {!examsLoading && (
-                  <div className="bg-slate-905 border border-zinc-900 overflow-hidden rounded-xl">
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left">
-                        <thead>
-                          <tr className="bg-slate-950 text-zinc-450 text-[10px] uppercase font-bold tracking-wider font-mono border-b border-zinc-900">
-                            <th className="py-4 px-6 min-w-[200px]">Student & School Name</th>
-                            <th className="py-4 px-6 min-w-[120px]">Dojo training Branch</th>
-                            <th className="py-4 px-6 min-w-[120px]">Current & Target Belt</th>
-                            <th className="py-4 px-6 min-w-[110px]">Registry state</th>
-                            <th className="py-4 px-6 min-w-[110px]">Score & Comments</th>
-                            <th className="py-4 pl-6 pr-8 text-right min-w-[180px]">Actions</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-zinc-900/40 text-xs">
-                          {sessionExams
-                            .filter(item => {
-                              const sQuery = examSearch.toLowerCase();
-                              const matchQuery = item.studentId.toLowerCase().includes(sQuery) || 
-                                item.studentName.toLowerCase().includes(sQuery) ||
-                                (item.schoolName && item.schoolName.toLowerCase().includes(sQuery)) ||
-                                (item.parentName && item.parentName.toLowerCase().includes(sQuery)) ||
-                                (item.parentPhone && item.parentPhone.includes(sQuery));
-                              const matchStatus = examStatusFilter === 'all' || item.status === examStatusFilter;
-                              const matchAttendance = 
-                                examAttendanceFilter === 'all' ? true :
-                                examAttendanceFilter === 'present' ? item.checkedIn :
-                                !item.checkedIn;
-                              return matchQuery && matchStatus && matchAttendance;
-                            })
-                            .map((item) => {
-                              return (
-                                <tr key={item.id} className="hover:bg-slate-900/15 transition-colors">
-                                  <td className="py-4.5 px-6 text-left min-w-[200px] whitespace-normal">
-                                    {editingCandidateId === item.id ? (
-                                      <div className="space-y-1.5 mt-1">
-                                        <input
-                                          type="text"
-                                          value={editingCandidateNewId}
-                                          onChange={(e) => setEditingCandidateNewId(e.target.value.toUpperCase())}
-                                          placeholder="LKCP-..."
-                                          className="bg-slate-950 border border-zinc-800 text-white rounded px-2.5 py-1 text-xs font-mono w-32 focus:outline-none focus:border-yellow-500"
-                                        />
-                                        <div className="flex gap-1.5">
-                                          <button
-                                            type="button"
-                                            onClick={() => handleSaveCandidateId(item)}
-                                            className="bg-yellow-500 hover:bg-yellow-400 text-slate-950 text-[10px] font-bold px-2 py-1 rounded cursor-pointer"
-                                          >
-                                            Save
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => setEditingCandidateId(null)}
-                                            className="bg-zinc-850 hover:bg-zinc-800 text-white text-[10px] font-bold px-2 py-1 rounded cursor-pointer"
-                                          >
-                                            Cancel
-                                          </button>
-                                        </div>
-                                      </div>
-                                    ) : (
-                                      <div className="flex items-center gap-2">
-                                        <span className="font-heading font-black text-yellow-500 font-mono tracking-wider block">{item.studentId}</span>
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setEditingCandidateId(item.id);
-                                            setEditingCandidateNewId(item.studentId);
-                                          }}
-                                          className="text-zinc-500 hover:text-yellow-500 text-[9px] font-bold uppercase underline cursor-pointer"
-                                          title="Edit Student ID"
-                                        >
-                                          Edit ID
-                                        </button>
-                                      </div>
-                                    )}
-                                    {(() => {
-                                      const matchedStudent = admissions.find(adm => 
-                                        (adm.studentId && item.studentId && adm.studentId.trim().toUpperCase() === item.studentId.trim().toUpperCase()) ||
-                                        (adm.fullName && item.studentName && adm.fullName.trim().toLowerCase() === item.studentName.trim().toLowerCase())
-                                      );
-                                      const liveStudentName = matchedStudent?.fullName || item.studentName;
-                                      const liveParentName = matchedStudent?.parentName || item.parentName;
-                                      const liveSchoolName = matchedStudent?.schoolName || item.schoolName;
-                                      const liveParentPhone = matchedStudent?.phone || item.parentPhone;
-                                      const liveCoachName = matchedStudent?.coachName || item.coachName;
-
-                                      return (
-                                        <>
-                                          <span className="text-white font-extrabold uppercase mt-1 block">{liveStudentName}</span>
-                                          <span className="text-amber-300 text-[10.5px] font-bold mt-1 block">
-                                            School: {liveSchoolName || 'Not specified'}
-                                          </span>
-                                          {liveParentName && <span className="text-zinc-400 text-[10px] font-medium mt-0.5 block">Parent: <strong className="text-zinc-300 font-semibold">{liveParentName}</strong></span>}
-                                          {liveParentPhone && <span className="text-zinc-500 text-[10px] mt-0.5 block">Phone: {liveParentPhone}</span>}
-                                          {liveCoachName && <span className="text-zinc-500 text-[10px] mt-0.5 block">Coach: {liveCoachName}</span>}
-                                        </>
-                                      );
-                                    })()}
-                                  </td>
-                                  <td className="py-4.5 px-6 text-zinc-400 font-medium text-left min-w-[120px] whitespace-normal">
-                                    {item.branch}
-                                    {item.examDate && (
-                                      <span className="text-[10px] font-mono text-zinc-500 block mt-1">
-                                        {item.examDate}
-                                      </span>
-                                    )}
-                                  </td>
-                                  <td className="py-4.5 px-6 text-left font-mono min-w-[120px] whitespace-normal">
-                                    <span className="text-zinc-550 block">Current: {item.currentBelt.split(' (')[0]}</span>
-                                    <span className="text-emerald-400 font-semibold block mt-1">Target: {item.targetBelt.split(' (')[0]}</span>
-                                  </td>
-                                  <td className="py-4.5 px-6 text-left min-w-[110px] whitespace-normal">
-                                    <div className="space-y-1.5">
-                                      {item.status === 'pending' && (
-                                        <span className="inline-block bg-yellow-500/10 text-yellow-550 border border-yellow-500/20 text-[9px] font-heading font-black px-2 py-0.5 rounded uppercase tracking-wider">
-                                          Pending Approval
-                                        </span>
-                                      )}
-                                      {item.status === 'approved' && (
-                                        <span className="inline-block bg-blue-500/10 text-blue-550 border border-blue-500/20 text-[9px] font-heading font-black px-2 py-0.5 rounded uppercase tracking-wider">
-                                          Slot Approved
-                                        </span>
-                                      )}
-                                      {item.status === 'passed' && (
-                                        <span className="inline-block bg-emerald-500/10 text-emerald-450 border border-emerald-500/20 text-[9px] font-heading font-black px-2 py-0.5 rounded uppercase tracking-wider">
-                                          Completed Passed
-                                        </span>
-                                      )}
-                                      {item.status === 'failed' && (
-                                        <span className="inline-block bg-red-500/10 text-red-450 border border-red-500/25 text-[9px] font-heading font-black px-2 py-0.5 rounded uppercase tracking-wider">
-                                          Requires Review
-                                        </span>
-                                      )}
-
-                                      <div className="block mt-1">
-                                        <span className={`inline-block text-[9px] font-heading font-black px-2 py-0.5 rounded uppercase tracking-wider ${
-                                          item.feesStatus === 'Paid'
-                                            ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                                            : 'bg-red-500/10 text-red-400 border border-red-500/20'
-                                        }`}>
-                                          Fees: {item.feesStatus || 'Pending'}
-                                        </span>
-                                      </div>
-
-                                      <div className="block mt-1">
-                                        {item.checkedIn ? (
-                                          <span className="inline-block bg-emerald-500/15 text-emerald-400 border border-emerald-500/25 text-[9px] font-heading font-black px-2 py-0.5 rounded uppercase tracking-wider" title={`Checked-in at ${item.checkInTime}`}>
-                                            ✓ Present ({item.checkInTime || 'Confirmed'})
-                                          </span>
+                                  return (
+                                    <tr key={item.id} className="hover:bg-[#F4EDE1] transition-colors">
+                                      <td className="py-3.5 px-4 align-top whitespace-normal">
+                                        {editingCandidateId === item.id ? (
+                                          <div className="space-y-1.5">
+                                            <input
+                                              type="text"
+                                              value={editingCandidateNewId}
+                                              onChange={(e) => setEditingCandidateNewId(e.target.value.toUpperCase())}
+                                              placeholder="LKCP-..."
+                                              className="bg-white border border-[#B8A892] text-[#181411] rounded px-2 py-1 text-xs font-mono w-32 focus:outline-none focus:border-[#7C2D12]"
+                                            />
+                                            <div className="flex gap-1.5">
+                                              <button
+                                                type="button"
+                                                onClick={() => handleSaveCandidateId(item)}
+                                                className="bg-[#1C1917] text-white text-[10px] font-bold px-2 py-1 rounded cursor-pointer"
+                                              >
+                                                Save
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => setEditingCandidateId(null)}
+                                                className="bg-[#EFE7DA] text-[#1C1917] text-[10px] font-bold px-2 py-1 rounded cursor-pointer"
+                                              >
+                                                Cancel
+                                              </button>
+                                            </div>
+                                          </div>
                                         ) : (
-                                          <span className="inline-block bg-zinc-900 text-zinc-500 border border-zinc-800 text-[9px] font-heading font-black px-2 py-0.5 rounded uppercase tracking-wider">
-                                            ✗ Absent
+                                          <div className="flex items-center gap-2">
+                                            <span className="font-mono font-black text-[#7C2D12]">{item.studentId}</span>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setEditingCandidateId(item.id);
+                                                setEditingCandidateNewId(item.studentId);
+                                              }}
+                                              className="text-[10px] font-semibold text-[#574D43] hover:text-[#181411] underline cursor-pointer"
+                                            >
+                                              Edit ID
+                                            </button>
+                                          </div>
+                                        )}
+                                        <span className="font-heading font-black text-sm text-[#181411] uppercase block mt-0.5">
+                                          {liveStudentName}
+                                        </span>
+                                        <span className="text-[11px] font-semibold text-[#44403C] block mt-0.5">
+                                          School: {liveSchoolName || 'Not specified'}
+                                        </span>
+                                        {liveParentName && (
+                                          <span className="text-[11px] text-[#574D43] block">
+                                            Parent: {liveParentName}
                                           </span>
                                         )}
-                                      </div>
-                                    </div>
-                                  </td>
-                                  <td className="py-4.5 px-6 text-left min-w-[110px] whitespace-normal">
-                                    {item.grade ? (
-                                      <div>
-                                        <span className="text-white font-bold block">Grade: {item.grade}</span>
-                                        <span className={`text-[9px] font-mono uppercase block mt-0.5 ${item.isPublished ? 'text-purple-300' : 'text-zinc-500'}`}>
-                                          {item.isPublished ? 'Published: ON' : 'Published: OFF'}
+                                        {liveParentPhone && (
+                                          <span className="text-[11px] font-mono text-[#574D43] block">
+                                            {liveParentPhone}
+                                          </span>
+                                        )}
+                                      </td>
+
+                                      <td className="py-3.5 px-4 align-top text-[#292524] font-medium whitespace-normal">
+                                        {item.branch}
+                                        {item.examDate && (
+                                          <span className="text-[11px] text-[#574D43] block mt-0.5">
+                                            {item.examDate}
+                                          </span>
+                                        )}
+                                      </td>
+
+                                      <td className="py-3.5 px-4 align-top whitespace-normal">
+                                        <span className="text-[#574D43] block">
+                                          From: {item.currentBelt?.split(' (')[0]}
                                         </span>
-                                        {item.remarks && <span className="text-zinc-500 text-[10px] block truncate max-w-xs mt-0.5" title={item.remarks}>{item.remarks}</span>}
-                                      </div>
-                                    ) : (
-                                      <span className="text-zinc-655 italic">Not graded yet</span>
-                                    )}
-                                  </td>
-                                  <td className="py-4.5 pl-6 pr-8 text-right min-w-[180px]">
-                                    <div className="flex flex-wrap items-center justify-end gap-1.5">
-                                      {item.status === 'pending' && (
-                                        <button
-                                          onClick={() => handleApproveExamSlot(item.id)}
-                                          className="bg-blue-600 hover:bg-blue-550 text-white text-[9px] font-heading font-black uppercase tracking-wider px-2 py-1 rounded transition-all cursor-pointer"
-                                          title="Confirm exam slot or fee payment"
-                                        >
-                                          Approve
-                                        </button>
-                                      )}
+                                        <span className="text-[#15803D] font-bold block mt-0.5">
+                                          To: {item.targetBelt?.split(' (')[0]}
+                                        </span>
+                                      </td>
 
-                                      <button
-                                        onClick={async () => {
-                                          try {
-                                            const newFees = item.feesStatus === 'Paid' ? 'Pending' : 'Paid';
-                                            await updateDoc(doc(db, 'exams', item.id), {
-                                              feesStatus: newFees,
-                                              updatedAt: Date.now()
-                                            });
-                                          } catch (err) {
-                                            console.error("Failed to toggle fees status:", err);
-                                          }
-                                        }}
-                                        className="bg-zinc-900 border border-zinc-800 hover:border-yellow-500/20 text-zinc-400 hover:text-yellow-500 text-[9px] font-heading font-black uppercase tracking-wider px-2 py-1 rounded transition-all cursor-pointer"
-                                        title="Toggle fee status"
-                                      >
-                                        Toggle Fee
-                                      </button>
-
-                                      <button
-                                        onClick={async () => {
-                                          try {
-                                            const newCheckedIn = !item.checkedIn;
-                                            const timeString = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-                                            await updateDoc(doc(db, 'exams', item.id), {
-                                              checkedIn: newCheckedIn,
-                                              checkInTime: newCheckedIn ? timeString : null,
-                                              checkInTimestamp: newCheckedIn ? Date.now() : null,
-                                              updatedAt: Date.now()
-                                            });
-                                          } catch (err) {
-                                            console.error("Failed to toggle attendance:", err);
-                                          }
-                                        }}
-                                        className={`text-[9px] font-heading font-black uppercase tracking-wider px-2 py-1 rounded transition-all cursor-pointer ${
+                                      <td className="py-3.5 px-4 align-top space-y-1 whitespace-normal">
+                                        <span className={`inline-block text-[10px] font-heading font-black uppercase px-2 py-0.5 rounded border ${
                                           item.checkedIn
-                                            ? 'bg-emerald-600/20 text-emerald-400 border border-emerald-500/20 hover:bg-emerald-600/30'
-                                            : 'bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-[#FF3B3F] hover:border-[#FF3B3F]/20'
-                                        }`}
-                                        title="Toggle student present/absent state manually"
-                                      >
-                                        {item.checkedIn ? 'Mark Absent' : 'Check In'}
-                                      </button>
+                                            ? 'bg-[#E5F2E8] text-[#14532D] border-[#9ECAA8]'
+                                            : 'bg-[#FBEAEA] text-[#881337] border-[#E2B2B2]'
+                                        }`}>
+                                          {item.checkedIn ? `Present (${item.checkInTime || 'Yes'})` : 'Absent'}
+                                        </span>
 
-                                      <button
-                                        onClick={() => {
-                                          const sessionParam = item.examScheduleId ? `&sessionId=${encodeURIComponent(item.examScheduleId)}` : '';
-                                          const directUrl = `${window.location.origin}${window.location.pathname}#check-results?studentId=${encodeURIComponent(item.studentId || '')}${sessionParam}`;
-                                          const msg = `🥋 *LIONS KARATE CLUB PUNE - BELT EXAM RESULT* 🥋\n\nDear Parent/Student (${item.studentName}),\nYour karate belt grading exam result for *${item.targetBelt}* has been published!\n\n👇 *Click link to check official result & belt certificate:* \n${directUrl}\n\nOSS! 🥋`;
-                                          
-                                          if (navigator.clipboard) {
-                                            navigator.clipboard.writeText(msg).catch(() => {});
-                                          }
+                                        <span className={`block w-fit text-[10px] font-heading font-black uppercase px-2 py-0.5 rounded border ${
+                                          item.status === 'passed'
+                                            ? 'bg-[#E5F2E8] text-[#14532D] border-[#9ECAA8]'
+                                            : item.status === 'failed'
+                                            ? 'bg-[#FBEAEA] text-[#881337] border-[#E2B2B2]'
+                                            : item.status === 'approved'
+                                            ? 'bg-[#E8F0FE] text-[#1E3A8A] border-[#BFDBFE]'
+                                            : 'bg-[#FEF3C7] text-[#92400E] border-[#FCD34D]'
+                                        }`}>
+                                          {item.status === 'passed'
+                                            ? 'Passed'
+                                            : item.status === 'failed'
+                                            ? 'Requires Review'
+                                            : item.status === 'approved'
+                                            ? 'Approved'
+                                            : 'Pending'}
+                                        </span>
 
-                                          const phoneClean = (item.parentPhone || '').replace(/\D/g, '');
-                                          const waUrl = phoneClean ? `https://wa.me/${phoneClean}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`;
-                                          window.open(waUrl, '_blank');
-                                        }}
-                                        className="bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600/30 border border-emerald-500/30 text-[9px] font-heading font-black uppercase tracking-wider px-2 py-1 rounded transition-all cursor-pointer flex items-center gap-1 shrink-0"
-                                        title="Send direct result link to parent on WhatsApp"
-                                      >
-                                        <MessageCircle className="w-3 h-3 text-emerald-400" />
-                                        <span>Share Link</span>
-                                      </button>
+                                        <span className={`block w-fit text-[10px] font-bold px-2 py-0.5 rounded border ${
+                                          item.feesStatus === 'Paid'
+                                            ? 'bg-[#E5F2E8] text-[#14532D] border-[#9ECAA8]'
+                                            : 'bg-[#EFE7DA] text-[#574D43] border-[#D4C6B1]'
+                                        }`}>
+                                          Fee: {item.feesStatus || 'Pending'}
+                                        </span>
+                                      </td>
 
-                                      {(item.status === 'passed' || item.status === 'failed') ? (
-                                        <div className="flex items-center gap-1">
+                                      <td className="py-3.5 px-4 align-top whitespace-normal">
+                                        {item.grade ? (
+                                          <div className="space-y-0.5">
+                                            <span className="font-heading font-black text-sm text-[#181411] block">
+                                              Grade: {item.grade}
+                                            </span>
+                                            <span className={`text-[11px] font-bold block ${
+                                              item.isPublished ? 'text-[#1D4ED8]' : 'text-[#574D43]'
+                                            }`}>
+                                              {item.isPublished ? 'Published: ON' : 'Published: OFF'}
+                                            </span>
+                                            {item.remarks && (
+                                              <span className="text-[11px] text-[#574D43] block max-w-[180px] truncate" title={item.remarks}>
+                                                {item.remarks}
+                                              </span>
+                                            )}
+                                          </div>
+                                        ) : (
+                                          <span className="text-[#78716C] italic">Not graded yet</span>
+                                        )}
+                                      </td>
+
+                                      <td className="py-3.5 px-4 align-top text-right">
+                                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                          {item.status === 'pending' && (
+                                            <button
+                                              type="button"
+                                              onClick={() => handleApproveExamSlot(item.id)}
+                                              className="bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[10px] font-bold uppercase px-2.5 py-1 rounded cursor-pointer"
+                                            >
+                                              Approve
+                                            </button>
+                                          )}
+
                                           <button
-                                            onClick={() => openGradingModal(item, item.status)}
-                                            className="bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/30 text-[9px] font-heading font-black uppercase tracking-wider px-2 py-1 rounded transition-all cursor-pointer"
-                                            title="Edit Grade, Remarks or switch Pass/Fail"
-                                          >
-                                            Edit Grade / Pass-Fail
-                                          </button>
-                                          <button
+                                            type="button"
                                             onClick={async () => {
                                               try {
-                                                const newPublished = !item.isPublished;
+                                                const newFees = item.feesStatus === 'Paid' ? 'Pending' : 'Paid';
                                                 await updateDoc(doc(db, 'exams', item.id), {
-                                                  isPublished: newPublished,
-                                                  resultViewLocked: false,
+                                                  feesStatus: newFees,
                                                   updatedAt: Date.now()
                                                 });
-                                                if (newPublished && item.status === 'passed') {
-                                                  const targetStudent = admissions.find(s => 
-                                                    (s.studentId || '').trim().toUpperCase() === (item.studentId || '').trim().toUpperCase() &&
-                                                    (s.fullName || '').trim().toLowerCase() === (item.studentName || '').trim().toLowerCase()
-                                                  ) || admissions.find(s => 
-                                                    (s.studentId || '').trim().toUpperCase() === (item.studentId || '').trim().toUpperCase()
-                                                  );
-                                                  if (targetStudent) {
-                                                    await updateDoc(doc(db, 'admissions', targetStudent.id), {
-                                                      beltLevel: item.targetBelt,
-                                                      updatedAt: Date.now()
-                                                    });
-                                                  }
-                                                }
                                               } catch (err) {
-                                                console.error("Failed to toggle publish status:", err);
+                                                console.error("Failed to toggle fees status:", err);
                                               }
                                             }}
-                                            className={`text-[9px] font-heading font-black uppercase tracking-wider px-2 py-1 rounded transition-all cursor-pointer ${
-                                              item.isPublished
-                                                ? 'bg-purple-600/30 text-purple-300 border border-purple-500/30 hover:bg-purple-600/40'
-                                                : 'bg-purple-600 text-white hover:bg-purple-500'
+                                            className="bg-[#EFE7DA] hover:bg-[#E4D8C5] border border-[#D4C6B1] text-[#1C1917] text-[10px] font-bold uppercase px-2.5 py-1 rounded cursor-pointer"
+                                          >
+                                            Fee: {item.feesStatus === 'Paid' ? 'Paid' : 'Mark Paid'}
+                                          </button>
+
+                                          <button
+                                            type="button"
+                                            onClick={async () => {
+                                              try {
+                                                const newCheckedIn = !item.checkedIn;
+                                                const timeString = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+                                                await updateDoc(doc(db, 'exams', item.id), {
+                                                  checkedIn: newCheckedIn,
+                                                  checkInTime: newCheckedIn ? timeString : null,
+                                                  checkInTimestamp: newCheckedIn ? Date.now() : null,
+                                                  updatedAt: Date.now()
+                                                });
+                                              } catch (err) {
+                                                console.error("Failed to toggle attendance:", err);
+                                              }
+                                            }}
+                                            className={`text-[10px] font-bold uppercase px-2.5 py-1 rounded border cursor-pointer ${
+                                              item.checkedIn
+                                                ? 'bg-[#E5F2E8] text-[#14532D] border-[#9ECAA8]'
+                                                : 'bg-[#EFE7DA] text-[#1C1917] border-[#D4C6B1]'
                                             }`}
-                                            title={item.isPublished ? "Click to turn OFF result from parent portal" : "Click to turn ON result in parent portal"}
                                           >
-                                            {item.isPublished ? 'Published: ON' : 'Publish: OFF'}
+                                            {item.checkedIn ? 'Mark Absent' : 'Mark Present'}
+                                          </button>
+
+                                          {(item.status === 'passed' || item.status === 'failed') ? (
+                                            <>
+                                              <button
+                                                type="button"
+                                                onClick={() => openGradingModal(item, item.status)}
+                                                className="bg-[#1C1917] hover:bg-[#2E2722] text-[#FAF6EE] text-[10px] font-bold uppercase px-2.5 py-1 rounded cursor-pointer"
+                                              >
+                                                Edit Grade
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={async () => {
+                                                  try {
+                                                    const newPublished = !item.isPublished;
+                                                    await updateDoc(doc(db, 'exams', item.id), {
+                                                      isPublished: newPublished,
+                                                      resultViewLocked: false,
+                                                      updatedAt: Date.now()
+                                                    });
+                                                    if (newPublished && item.status === 'passed') {
+                                                      const targetStudent = admissions.find(s =>
+                                                        (s.studentId || '').trim().toUpperCase() === (item.studentId || '').trim().toUpperCase() &&
+                                                        (s.fullName || '').trim().toLowerCase() === (item.studentName || '').trim().toLowerCase()
+                                                      ) || admissions.find(s =>
+                                                        (s.studentId || '').trim().toUpperCase() === (item.studentId || '').trim().toUpperCase()
+                                                      );
+                                                      if (targetStudent) {
+                                                        await updateDoc(doc(db, 'admissions', targetStudent.id), {
+                                                          beltLevel: item.targetBelt,
+                                                          updatedAt: Date.now()
+                                                        });
+                                                      }
+                                                    }
+                                                  } catch (err) {
+                                                    console.error("Failed to toggle publish status:", err);
+                                                  }
+                                                }}
+                                                className={`text-[10px] font-bold uppercase px-2.5 py-1 rounded cursor-pointer ${
+                                                  item.isPublished
+                                                    ? 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-white'
+                                                    : 'bg-[#EFE7DA] hover:bg-[#E4D8C5] border border-[#D4C6B1] text-[#1C1917]'
+                                                }`}
+                                              >
+                                                {item.isPublished ? 'Pub: ON' : 'Pub: OFF'}
+                                              </button>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <button
+                                                type="button"
+                                                onClick={() => openGradingModal(item, 'passed')}
+                                                className="bg-[#15803D] hover:bg-[#166534] text-white text-[10px] font-bold uppercase px-2.5 py-1 rounded cursor-pointer"
+                                              >
+                                                Pass
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => openGradingModal(item, 'failed')}
+                                                className="bg-[#991B1B] hover:bg-[#7F1D1D] text-white text-[10px] font-bold uppercase px-2.5 py-1 rounded cursor-pointer"
+                                              >
+                                                Fail
+                                              </button>
+                                            </>
+                                          )}
+
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              const sessionParam = item.examScheduleId ? `&sessionId=${encodeURIComponent(item.examScheduleId)}` : '';
+                                              const directUrl = `${window.location.origin}${window.location.pathname}#check-results?studentId=${encodeURIComponent(item.studentId || '')}${sessionParam}`;
+                                              const msg = `🥋 *LIONS KARATE CLUB PUNE - BELT EXAM RESULT* 🥋\n\nDear Parent/Student (${item.studentName}),\nYour karate belt grading exam result for *${item.targetBelt}* has been published!\n\n👇 *Click link to check official result & belt certificate:* \n${directUrl}\n\nOSS! 🥋`;
+                                              if (navigator.clipboard) {
+                                                navigator.clipboard.writeText(msg).catch(() => {});
+                                              }
+                                              const phoneClean = (item.parentPhone || '').replace(/\D/g, '');
+                                              const waUrl = phoneClean ? `https://wa.me/${phoneClean}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+                                              window.open(waUrl, '_blank');
+                                            }}
+                                            className="bg-[#E5F2E8] hover:bg-[#D2EBD8] border border-[#9ECAA8] text-[#14532D] text-[10px] font-bold uppercase px-2.5 py-1 rounded cursor-pointer inline-flex items-center gap-1"
+                                            title="Send result link on WhatsApp"
+                                          >
+                                            <MessageCircle className="w-3 h-3" />
+                                            <span>WhatsApp</span>
+                                          </button>
+
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDeleteExamRecord(item.id)}
+                                            className="p-1.5 border border-[#D4C6B1] text-[#574D43] hover:text-[#991B1B] hover:bg-[#FBEAEA] rounded cursor-pointer"
+                                            title="Delete Entry"
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" />
                                           </button>
                                         </div>
-                                      ) : (
-                                        <div className="flex items-center gap-1">
-                                          <button
-                                            onClick={() => openGradingModal(item, 'passed')}
-                                            className="bg-emerald-600 hover:bg-emerald-500 text-white text-[9px] font-heading font-black uppercase tracking-widest px-2 py-1 rounded transition-all cursor-pointer"
-                                            title="Grade as Passed & add remarks"
-                                          >
-                                            Pass
-                                          </button>
-                                          <button
-                                            onClick={() => openGradingModal(item, 'failed')}
-                                            className="bg-red-650 hover:bg-red-600 text-white text-[9px] font-heading font-black uppercase tracking-widest px-2 py-1 rounded transition-all cursor-pointer"
-                                            title="Grade as Failed / Needs Retry & add remarks"
-                                          >
-                                            Fail
-                                          </button>
-                                        </div>
-                                      )}
-                                      
-                                      <button
-                                        onClick={() => handleDeleteExamRecord(item.id)}
-                                        className="p-1 px-1.5 border border-zinc-800 text-zinc-500 hover:text-red-500 hover:bg-red-500/5 rounded transition-all cursor-pointer"
-                                        title="Erase Entry"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
-                                    </div>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          {sessionExams.length === 0 && (
-                            <tr>
-                              <td colSpan={6} className="py-16 text-center text-zinc-400">
-                                <div className="max-w-md mx-auto space-y-2">
-                                  <p className="font-heading font-black text-xs uppercase text-white">
-                                    0 Students Registered on This Exam Sheet Yet
-                                  </p>
-                                  <p className="text-[11px] text-zinc-500">
-                                    Turn <strong className="text-emerald-400">Registration: ON</strong> above and share the registration link with parents, or use the <strong className="text-yellow-500">Admin Instant ID Helper & Walk-In Desk</strong> to add students in 1 click.
-                                  </p>
-                                </div>
-                              </td>
-                            </tr>
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
 
-            {/* CREATE / EDIT EXAM DATE SHEET MODAL */}
-            {schedModalOpen && (
-              <div className="fixed inset-0 z-55 overflow-y-auto bg-black/85 backdrop-blur-sm flex justify-center p-4 items-center">
-                <div className="bg-slate-900 border border-zinc-800 w-full max-w-lg rounded-2xl overflow-hidden shadow-2xl relative">
-                  <div className="absolute top-0 left-0 right-0 h-1 bg-yellow-500" />
-                  
-                  {/* Header */}
-                  <div className="px-6 py-4 border-b border-zinc-850 flex items-center justify-between">
-                    <span className="font-heading font-black text-xs uppercase tracking-widest text-white">
-                      {editingSched ? 'Edit Belt Exam Sheet' : 'Create New Belt Exam Sheet'}
-                    </span>
-                    <button
-                      onClick={() => setSchedModalOpen(false)}
-                      className="p-1 text-zinc-500 hover:text-white transition-all cursor-pointer"
-                    >
-                      <X className="w-5 h-5" />
-                    </button>
-                  </div>
-
-                  {/* Form */}
-                  <form onSubmit={handleSaveScheduleSubmit} className="p-6 space-y-4 text-left">
-                    {schedError && (
-                      <div className="bg-red-500/10 border border-red-500/20 text-red-400 p-3 rounded text-xs font-medium">
-                        {schedError}
+                                {filteredSheetExams.length === 0 && (
+                                  <tr>
+                                    <td colSpan={6} className="py-12 text-center text-[#574D43]">
+                                      <p className="font-heading font-black text-xs uppercase text-[#181411]">
+                                        No matching students found
+                                      </p>
+                                      <p className="text-xs mt-1">
+                                        {sessionExams.length === 0
+                                          ? 'Turn Registration ON or use + Walk-In to add students to this exam.'
+                                          : 'Try clearing or changing your search or dropdown filters above.'}
+                                      </p>
+                                    </td>
+                                  </tr>
+                                )}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
                       </div>
                     )}
+                  </>
+                )}
+              </div>
 
-                    <div className="space-y-1.5">
-                      <label className="block text-[10px] font-mono text-zinc-400 font-extrabold uppercase tracking-widest">
-                        Exam Date & Time
-                      </label>
-                      <input
-                        type="text"
-                        value={schedDate}
-                        placeholder="e.g. Sunday, Jan 18, 2027 - 9:00 AM"
-                        onChange={(e) => setSchedDate(e.target.value)}
-                        className="w-full bg-slate-950 border border-zinc-800 rounded-lg px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-yellow-500 transition-all font-medium placeholder:text-zinc-650"
-                        required
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className="block text-[10px] font-mono text-zinc-400 font-extrabold uppercase tracking-widest">
-                        Target Belt Level
-                      </label>
-                      <select
-                        value={schedBelt}
-                        onChange={(e) => setSchedBelt(e.target.value)}
-                        className="w-full bg-slate-950 border border-zinc-800 rounded-lg px-3.5 py-2.5 text-xs text-zinc-300 focus:outline-none focus:border-yellow-500"
-                        required
-                      >
-                        <option value="">-- Choose Belt Level --</option>
-                        <option value="All Belt Levels (Open Exam)">All Belt Levels (Open Exam)</option>
-                        {BELT_LEVELS.map((belt) => (
-                          <option key={belt.name} value={belt.name}>{belt.name}</option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className="block text-[10px] font-mono text-zinc-400 font-extrabold uppercase tracking-widest">
-                        Venue / Location Details
-                      </label>
-                      <input
-                        type="text"
-                        value={schedVenue}
-                        placeholder="e.g. Lions Karate Main Branch, Manaji Nagar, Narhe, Pune"
-                        onChange={(e) => setSchedVenue(e.target.value)}
-                        className="w-full bg-slate-950 border border-zinc-800 rounded-lg px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-yellow-500 transition-all font-medium placeholder:text-zinc-650"
-                        required
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className="block text-[10px] font-mono text-zinc-400 font-extrabold uppercase tracking-widest">
-                        Rules & Prerequisites
-                      </label>
-                      <textarea
-                        value={schedPrereq}
-                        placeholder="e.g. Full clean karate uniform (Gi), ID card mandatory, 80% attendance"
-                        rows={3}
-                        onChange={(e) => setSchedPrereq(e.target.value)}
-                        className="w-full bg-slate-950 border border-zinc-800 rounded-lg px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-yellow-500 transition-all font-medium placeholder:text-zinc-650 min-h-[80px]"
-                        required
-                      />
-                    </div>
-
-                    {/* Simple ON / OFF Registration Switch inside Modal */}
-                    <div className="bg-slate-950 border border-zinc-850 rounded-xl p-4 flex items-center justify-between gap-4">
-                      <div>
-                        <span className="font-heading font-black text-xs uppercase text-white block">
-                          Website Registration Switch
-                        </span>
-                        <span className="text-[11px] text-zinc-400 block mt-0.5">
-                          {schedIsActiveSession && schedSessionStatus === 'registration_open'
-                            ? 'ON — Parents can immediately register on #belt-exam'
-                            : 'OFF — Keep registration closed until you turn it ON'}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const currentlyOn = schedIsActiveSession && schedSessionStatus === 'registration_open';
-                          if (currentlyOn) {
-                            setSchedIsActiveSession(false);
-                            setSchedSessionStatus('closed');
-                          } else {
-                            setSchedIsActiveSession(true);
-                            setSchedSessionStatus('registration_open');
-                          }
-                        }}
-                        className={`px-4 py-2 rounded-lg text-xs font-heading font-black uppercase tracking-wider transition-all cursor-pointer shrink-0 whitespace-nowrap ${
-                          schedIsActiveSession && schedSessionStatus === 'registration_open'
-                            ? 'bg-emerald-500 text-slate-950 shadow-md'
-                            : 'bg-zinc-900 border border-zinc-700 text-zinc-300'
-                        }`}
-                      >
-                        {schedIsActiveSession && schedSessionStatus === 'registration_open' ? 'Registration: ON' : 'Registration: OFF'}
-                      </button>
-                    </div>
-
-                    <div className="pt-4 border-t border-zinc-850 flex items-center justify-end space-x-2">
+              {/* CREATE / EDIT EXAM SHEET MODAL (CLEAN BEIGE STYLING) */}
+              {schedModalOpen && (
+                <div className="fixed inset-0 z-55 overflow-y-auto bg-black/75 backdrop-blur-sm flex justify-center p-4 items-center">
+                  <div className="bg-[#FAF6EE] border border-[#D4C6B1] text-[#1C1917] w-full max-w-lg rounded-2xl overflow-hidden shadow-2xl relative">
+                    <div className="px-6 py-4 border-b border-[#E5DAC8] bg-[#EFE7DA] flex items-center justify-between">
+                      <span className="font-heading font-black text-xs uppercase tracking-widest text-[#181411]">
+                        {editingSched ? 'Edit Belt Exam Sheet' : 'Create New Belt Exam Sheet'}
+                      </span>
                       <button
                         type="button"
                         onClick={() => setSchedModalOpen(false)}
-                        className="px-4 py-2 border border-zinc-800 text-zinc-400 hover:text-white rounded-lg text-xs font-bold uppercase tracking-widest cursor-pointer"
+                        className="p-1 text-[#574D43] hover:text-[#181411] transition-all cursor-pointer"
                       >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={schedSaving}
-                        className="px-6 py-2 bg-yellow-500 hover:bg-yellow-400 text-slate-950 font-heading font-black rounded-lg text-xs uppercase tracking-widest flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                      >
-                        {schedSaving ? (
-                          <>
-                            <RefreshCw className="w-3 animate-spin text-slate-950" />
-                            <span>Saving...</span>
-                          </>
-                        ) : (
-                          <span>Save Exam Sheet</span>
-                        )}
+                        <X className="w-5 h-5" />
                       </button>
                     </div>
-                  </form>
+
+                    <form onSubmit={handleSaveScheduleSubmit} className="p-6 space-y-4 text-left">
+                      {schedError && (
+                        <div className="bg-[#FBEAEA] border border-[#E2B2B2] text-[#881337] p-3 rounded-lg text-xs font-semibold">
+                          {schedError}
+                        </div>
+                      )}
+
+                      <div className="space-y-1.5">
+                        <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3D352E]">
+                          Exam Date & Time
+                        </label>
+                        <input
+                          type="text"
+                          value={schedDate}
+                          placeholder="e.g. Sunday, Jan 18, 2027 - 9:00 AM"
+                          onChange={(e) => setSchedDate(e.target.value)}
+                          className="w-full bg-white border border-[#D4C6B1] rounded-lg px-3.5 py-2.5 text-xs text-[#181411] focus:outline-none focus:border-[#7C2D12] font-medium placeholder:text-[#78716C]"
+                          required
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3D352E]">
+                          Target Belt Level
+                        </label>
+                        <select
+                          value={schedBelt}
+                          onChange={(e) => setSchedBelt(e.target.value)}
+                          className="w-full bg-white border border-[#D4C6B1] rounded-lg px-3.5 py-2.5 text-xs text-[#181411] focus:outline-none focus:border-[#7C2D12] font-medium"
+                          required
+                        >
+                          <option value="">-- Choose Belt Level --</option>
+                          <option value="All Belt Levels (Open Exam)">All Belt Levels (Open Exam)</option>
+                          {BELT_LEVELS.map((belt) => (
+                            <option key={belt.name} value={belt.name}>{belt.name}</option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3D352E]">
+                          Venue / Location Details
+                        </label>
+                        <input
+                          type="text"
+                          value={schedVenue}
+                          placeholder="e.g. Lions Karate Main Branch, Manaji Nagar, Narhe, Pune"
+                          onChange={(e) => setSchedVenue(e.target.value)}
+                          className="w-full bg-white border border-[#D4C6B1] rounded-lg px-3.5 py-2.5 text-xs text-[#181411] focus:outline-none focus:border-[#7C2D12] font-medium placeholder:text-[#78716C]"
+                          required
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3D352E]">
+                          Rules & Prerequisites
+                        </label>
+                        <textarea
+                          value={schedPrereq}
+                          placeholder="e.g. Full clean karate uniform (Gi), ID card mandatory, 80% attendance"
+                          rows={3}
+                          onChange={(e) => setSchedPrereq(e.target.value)}
+                          className="w-full bg-white border border-[#D4C6B1] rounded-lg px-3.5 py-2.5 text-xs text-[#181411] focus:outline-none focus:border-[#7C2D12] font-medium placeholder:text-[#78716C] min-h-[80px]"
+                          required
+                        />
+                      </div>
+
+                      <div className="bg-[#EFE7DA] border border-[#D4C6B1] rounded-xl p-4 flex items-center justify-between gap-4">
+                        <div>
+                          <span className="font-heading font-black text-xs uppercase text-[#181411] block">
+                            Website Registration Switch
+                          </span>
+                          <span className="text-[11px] text-[#44403C] block mt-0.5">
+                            {schedIsActiveSession && schedSessionStatus === 'registration_open'
+                              ? 'ON — Parents can immediately register on #belt-exam'
+                              : 'OFF — Keep registration closed until you turn it ON'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const currentlyOn = schedIsActiveSession && schedSessionStatus === 'registration_open';
+                            if (currentlyOn) {
+                              setSchedIsActiveSession(false);
+                              setSchedSessionStatus('closed');
+                            } else {
+                              setSchedIsActiveSession(true);
+                              setSchedSessionStatus('registration_open');
+                            }
+                          }}
+                          className={`px-4 py-2 rounded-lg text-xs font-heading font-black uppercase tracking-wider transition-all cursor-pointer shrink-0 whitespace-nowrap ${
+                            schedIsActiveSession && schedSessionStatus === 'registration_open'
+                              ? 'bg-[#15803D] text-white'
+                              : 'bg-[#FAF6EE] border border-[#B8A892] text-[#1C1917]'
+                          }`}
+                        >
+                          {schedIsActiveSession && schedSessionStatus === 'registration_open' ? 'Registration: ON' : 'Registration: OFF'}
+                        </button>
+                      </div>
+
+                      <div className="pt-4 border-t border-[#E5DAC8] flex items-center justify-end space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => setSchedModalOpen(false)}
+                          className="px-4 py-2 border border-[#D4C6B1] text-[#44403C] hover:text-[#181411] rounded-lg text-xs font-bold uppercase tracking-wider cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={schedSaving}
+                          className="px-6 py-2 bg-[#1C1917] hover:bg-[#2E2722] text-[#FAF6EE] font-heading font-black rounded-lg text-xs uppercase tracking-wider flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          {schedSaving ? (
+                            <>
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                              <span>Saving...</span>
+                            </>
+                          ) : (
+                            <span>Save Exam Sheet</span>
+                          )}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
-        )}
+              )}
+            </div>
+          );
+        })()}
 
         {adminTab === 'seo_ai' && (
           <div className="animate-fade-in py-2">
