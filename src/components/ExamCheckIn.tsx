@@ -777,7 +777,9 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
 
   const filteredBadgeCandidates = useMemo(() => {
     const raw = badgeSearch.trim();
-    const { examId: normalizedQueryId } = raw ? normalizeExamBadgeQuery(raw) : { examId: null };
+    const { examId: normalizedQueryId, legacyExamId: legacyQueryId } = raw
+      ? normalizeExamBadgeQuery(raw)
+      : { examId: null, legacyExamId: null };
     const qLower = raw.toLowerCase();
 
     const filtered = badgeCandidates.filter((c) => {
@@ -789,8 +791,10 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
 
       if (!raw) return true;
       if (normalizedQueryId && c.examId.toUpperCase() === normalizedQueryId) return true;
+      if (legacyQueryId && c.examId.toUpperCase() === legacyQueryId) return true;
       return (
         c.examId.toLowerCase().includes(qLower) ||
+        (c.studentId || '').toLowerCase().includes(qLower) ||
         String(c.badgeNumber).includes(qLower) ||
         c.studentName.toLowerCase().includes(qLower) ||
         c.branch.toLowerCase().includes(qLower)
@@ -1482,7 +1486,7 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
                     }`}
                   >
                     <ClipboardCheck className="w-3.5 h-3.5" />
-                    <span>Badge Desk (EX-ID)</span>
+                    <span>Badge Desk (LKCP-EX)</span>
                   </button>
                   <button
                     type="button"
@@ -1522,15 +1526,15 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
               </div>
 
               {examinerMode === 'badge' ? (
-                /* EXAMINER TEMPORARY BADGE ID GRADING DESK (EX-001...) */
+                /* EXAMINER BADGE ID GRADING DESK (LKCP-EX-001...) */
                 <div className="bg-slate-900 border border-amber-500/30 p-5 rounded-2xl space-y-4 shadow-xl">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-800 pb-3">
                     <div>
                       <h3 className="font-heading font-black text-sm uppercase text-amber-400 tracking-wider">
-                        Exam-Day Check-In &amp; Badge Grading (<span className="font-mono">EX-001</span>...)
+                        Exam-Day Check-In &amp; Fast 1-Tap Mat Grading (<span className="font-mono">LKCP-EX-001</span>)
                       </h3>
                       <p className="text-[11px] text-zinc-400 mt-0.5">
-                        Step 1: Mark arriving students <strong>Present</strong>. Step 2: Grade Present students (<strong>Present students stay pinned at top</strong>).
+                        Step 1: Tap <strong>Present</strong>. Step 2: Tap <strong>A+ to F</strong> directly on the mat (Present candidates stay pinned on top).
                       </p>
                     </div>
                     <button
@@ -1641,10 +1645,21 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
                                     <span className="font-mono tabular-nums text-sm font-black px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-400 shrink-0">
                                       {cand.examId}
                                     </span>
-                                    <div className="min-w-0">
-                                      <p className="font-heading font-black text-xs text-white uppercase truncate">
-                                        {cand.studentName}
-                                      </p>
+                                    <div className="min-w-0 text-left">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <p className="font-heading font-black text-xs text-white uppercase truncate">
+                                          {cand.studentName}
+                                        </p>
+                                        {cand.studentId ? (
+                                          <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
+                                            Club: {cand.studentId}
+                                          </span>
+                                        ) : (
+                                          <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-400">
+                                            New Student
+                                          </span>
+                                        )}
+                                      </div>
                                       <p className="text-[10px] text-zinc-400 truncate">
                                         {cand.currentBelt} → <strong className="text-amber-300">{cand.targetBelt}</strong>
                                       </p>
@@ -1656,7 +1671,7 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
                                       type="button"
                                       disabled={saving}
                                       onClick={() => handleBadgeAttendance(cand, 'present')}
-                                      className={`px-2.5 py-1 rounded-lg text-[10px] font-heading font-black uppercase border cursor-pointer ${
+                                      className={`min-h-[38px] px-3 py-1.5 rounded-lg text-[10px] font-heading font-black uppercase border cursor-pointer ${
                                         cand.attendance === 'present'
                                           ? 'bg-emerald-600 text-white border-emerald-500'
                                           : 'bg-zinc-900 text-zinc-400 border-zinc-800'
@@ -1668,7 +1683,7 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
                                       type="button"
                                       disabled={saving}
                                       onClick={() => handleBadgeAttendance(cand, 'absent')}
-                                      className={`px-2.5 py-1 rounded-lg text-[10px] font-heading font-black uppercase border cursor-pointer ${
+                                      className={`min-h-[38px] px-3 py-1.5 rounded-lg text-[10px] font-heading font-black uppercase border cursor-pointer ${
                                         cand.attendance === 'absent'
                                           ? 'bg-red-600 text-white border-red-500'
                                           : 'bg-zinc-900 text-zinc-400 border-zinc-800'
@@ -1679,19 +1694,19 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
                                   </div>
                                 </div>
 
-                                <div className="flex flex-wrap items-center gap-1.5">
+                                <div className="flex flex-wrap items-center gap-2">
                                   {GRADE_OPTIONS.map((g) => (
                                     <button
                                       key={g}
                                       type="button"
                                       disabled={saving}
                                       onClick={() => handleBadgeQuickGrade(cand, g)}
-                                      className={`px-2.5 py-1.5 rounded-lg text-xs font-mono font-black border cursor-pointer ${
+                                      className={`min-h-[44px] min-w-[44px] px-3 py-2 rounded-xl text-sm font-mono font-black border cursor-pointer transition-transform active:scale-95 ${
                                         cand.grade === g
                                           ? g === 'F'
-                                            ? 'bg-red-600 text-white border-red-400'
-                                            : 'bg-amber-500 text-slate-950 border-amber-300'
-                                          : 'bg-black text-zinc-300 border-zinc-800 hover:border-amber-500/40'
+                                            ? 'bg-red-600 text-white border-red-400 shadow-md shadow-red-600/20'
+                                            : 'bg-amber-500 text-slate-950 border-amber-300 shadow-md shadow-amber-500/20'
+                                          : 'bg-black text-zinc-300 border-zinc-800 hover:border-amber-500/50'
                                       }`}
                                     >
                                       {g}
@@ -1711,7 +1726,7 @@ export default function ExamCheckIn({ onBackToHome, initialTab = 'checkin' }: Ex
                                       }
                                     }}
                                     placeholder="Remarks (optional)..."
-                                    className="flex-1 min-w-[140px] bg-black border border-zinc-800 rounded-lg px-2.5 py-1.5 text-[11px] text-white placeholder:text-zinc-600"
+                                    className="flex-1 min-w-[140px] min-h-[44px] bg-black border border-zinc-800 rounded-xl px-3 py-2 text-xs text-white placeholder:text-zinc-600"
                                   />
                                 </div>
                               </div>

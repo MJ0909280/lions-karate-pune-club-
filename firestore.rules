@@ -559,14 +559,15 @@ service cloud.firestore {
                'createdAt', 'updatedAt'
              ]) &&
              data.keys().hasOnly([
-               'examId', 'badgeNumber', 'eventId', 'examTitle', 'examDate', 'venueDetails',
+               'examId', 'badgeNumber', 'eventId', 'studentId', 'registrationType',
+               'examTitle', 'examDate', 'venueDetails',
                'studentName', 'parentName', 'parentPhone', 'branch', 'schoolName',
                'currentBelt', 'targetBelt', 'feesStatus', 'attendance', 'grade',
                'status', 'remarks', 'examinerName', 'isPublished', 'gradedAt',
                'createdAt', 'updatedAt'
              ]) &&
              isStrLen(data.examId, 5, 24) &&
-             data.examId.matches('^EX-[0-9]{3,5}$') &&
+             data.examId.matches('^(LKCP-)?EX-[0-9]{3,5}$') &&
              data.badgeNumber is int &&
              data.badgeNumber >= 1 &&
              data.badgeNumber <= 99999 &&
@@ -580,6 +581,8 @@ service cloud.firestore {
              data.isPublished == false &&
              data.createdAt is int &&
              data.updatedAt is int &&
+             isOptionalStr(data, 'studentId', 40) &&
+             (!('registrationType' in data) || data.registrationType in ['existing', 'new']) &&
              isOptionalStr(data, 'examTitle', 140) &&
              isOptionalStr(data, 'examDate', 64) &&
              isOptionalStr(data, 'venueDetails', 300) &&
@@ -602,6 +605,16 @@ service cloud.firestore {
              isOptionalNum(data, 'gradedAt');
     }
 
+    function isValidExamCandidateResultViewUpdate(data, prev) {
+      return data.resultViewedAt is int &&
+             data.resultViewedCount is int &&
+             data.resultViewedCount == prev.get('resultViewedCount', 0) + 1 &&
+             data.resultViewedCount >= 1 &&
+             data.resultViewedCount <= 5 &&
+             data.resultViewLocked == (data.resultViewedCount >= 5) &&
+             data.updatedAt is int;
+    }
+
     // Standalone Exam Candidates collection
     match /exam_candidates/{candidateId} {
       allow create: if isValidId(candidateId) && (isAdmin() || isValidExamCandidateCreate(incoming()));
@@ -621,8 +634,9 @@ service cloud.firestore {
             'resultViewLocked', 'resultViewedAt', 'resultViewedCount', 'updatedAt'
           ]) &&
           existing().get('resultViewLocked', false) == false &&
+          existing().get('resultViewedCount', 0) < 5 &&
           existing().status in ['passed', 'failed'] &&
-          isValidExamResultViewLockUpdate(incoming())
+          isValidExamCandidateResultViewUpdate(incoming(), existing())
         )
       );
       allow delete: if isValidId(candidateId) && isAdmin();
@@ -635,7 +649,7 @@ service cloud.firestore {
                'currentBelt', 'createdAt', 'updatedAt'
              ]) &&
              data.keys().hasOnly([
-               'phoneKey', 'studentName', 'parentName', 'parentPhone', 'branch',
+               'studentId', 'phoneKey', 'studentName', 'parentName', 'parentPhone', 'branch',
                'schoolName', 'currentBelt', 'lastTargetBelt', 'lastExamId',
                'lastEventId', 'totalExams', 'createdAt', 'updatedAt'
              ]) &&
@@ -646,6 +660,7 @@ service cloud.firestore {
              isStrLen(data.currentBelt, 1, 80) &&
              data.createdAt is int &&
              data.updatedAt is int &&
+             isOptionalStr(data, 'studentId', 40) &&
              isOptionalStr(data, 'parentName', 120) &&
              isOptionalStr(data, 'schoolName', 160) &&
              isOptionalStr(data, 'lastTargetBelt', 80) &&
@@ -658,6 +673,7 @@ service cloud.firestore {
       return isStrLen(data.parentPhone, 5, 24) &&
              isStrLen(data.branch, 1, 120) &&
              data.updatedAt is int &&
+             isOptionalStr(data, 'studentId', 40) &&
              isOptionalStr(data, 'parentName', 120) &&
              isOptionalStr(data, 'schoolName', 160) &&
              isOptionalStr(data, 'lastTargetBelt', 80) &&
@@ -675,7 +691,7 @@ service cloud.firestore {
         isAdmin() ||
         (
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'parentName', 'parentPhone', 'branch', 'schoolName',
+            'studentId', 'parentName', 'parentPhone', 'branch', 'schoolName',
             'lastTargetBelt', 'lastExamId', 'lastEventId', 'totalExams', 'updatedAt'
           ]) &&
           isValidExamStudentPublicUpdate(incoming())

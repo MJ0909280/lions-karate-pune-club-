@@ -15,7 +15,18 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, generateSequentialStudentId } from '../firebase';
 import { safeLocalStorage } from '../utils/storage';
-import { Admission, BELT_LEVELS, DOJO_BRANCHES, calculateOverallGrade, DisciplineGrades, findBeltIndex, getNextBeltName } from '../types';
+import {
+  Admission,
+  BELT_LEVELS,
+  DOJO_BRANCHES,
+  ExamCandidate,
+  ExamEvent,
+  calculateOverallGrade,
+  DisciplineGrades,
+  findBeltIndex,
+  getNextBeltName,
+  normalizePhoneKey10
+} from '../types';
 import AttendanceTracker from './AttendanceTracker';
 import IDCard from './IDCard';
 import { 
@@ -714,7 +725,7 @@ export function searchLocalCache(queryStr: string): { student: Admission | null;
 interface StudentPortalProps {
   initialTab?: 'progress' | 'exam' | 'attendance';
   initialStudentId?: string;
-  onNavigate?: (view: 'home' | 'admission' | 'student-portal' | 'admin') => void;
+  onNavigate?: (view: 'home' | 'admission' | 'student-portal' | 'admin' | 'belt-exam') => void;
 }
 
 export default function StudentPortal({ initialTab = 'progress', initialStudentId, onNavigate }: StudentPortalProps) {
@@ -2446,8 +2457,72 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
           } catch {}
         }
 
+        // Also load standalone #belt-exam candidates & event publish state for this student
+        const candDocsMap = new Map<string, ExamCandidate>();
+        const eventsMap = new Map<string, ExamEvent>();
+
+        try {
+          const evSnap = await getDocs(query(collection(db, 'exam_events'), limit(30)));
+          evSnap.forEach((d) => {
+            eventsMap.set(d.id, { id: d.id, ...(d.data() as Omit<ExamEvent, 'id'>) });
+          });
+
+          if (targetId) {
+            try {
+              const candByRollSnap = await getDocs(
+                query(collection(db, 'exam_candidates'), where('studentId', 'in', candidateList.slice(0, 10)), limit(40))
+              );
+              candByRollSnap.forEach((d) => {
+                candDocsMap.set(d.id, { id: d.id, ...(d.data() as Omit<ExamCandidate, 'id'>) });
+              });
+            } catch {}
+          }
+
+          const phone10 = normalizePhoneKey10(targetPhone);
+          if (phone10.length >= 7) {
+            try {
+              const candByPhoneSnap = await getDocs(
+                query(collection(db, 'exam_candidates'), where('phoneKey', '==', phone10), limit(40))
+              );
+              candByPhoneSnap.forEach((d) => {
+                candDocsMap.set(d.id, { id: d.id, ...(d.data() as Omit<ExamCandidate, 'id'>) });
+              });
+            } catch {}
+          }
+        } catch {}
+
+        const convertedCandidates = Array.from(candDocsMap.values()).map((c) => {
+          const ev = eventsMap.get(c.eventId);
+          const published = Boolean(ev?.resultsPublished && c.isPublished);
+          return {
+            id: `cand_${c.id}`,
+            data: () => ({
+              studentId: c.studentId || c.examId,
+              studentName: c.studentName,
+              parentName: c.parentName || '',
+              parentPhone: c.parentPhone || '',
+              branch: c.branch,
+              coachName: c.examinerName || 'Sensei Maruti Jadhav',
+              currentBelt: c.currentBelt,
+              targetBelt: c.targetBelt,
+              status: c.status,
+              feesStatus: c.feesStatus === 'Paid' ? 'Paid' : 'Pending',
+              examScheduleId: c.eventId,
+              examDate: c.examDate || ev?.examDate || '',
+              venueDetails: ev?.venueDetails || '',
+              grade: c.grade || '',
+              remarks: c.remarks || '',
+              schoolName: c.schoolName || '',
+              checkedIn: c.attendance === 'present',
+              isPublished: published,
+              createdAt: c.createdAt,
+              updatedAt: c.updatedAt
+            })
+          };
+        });
+
         if (isMounted) {
-          processExamsDocs(Array.from(examDocsMap.values()));
+          processExamsDocs([...Array.from(examDocsMap.values()), ...convertedCandidates]);
         }
       } catch {
         if (isMounted) setExamsLoading(false);
@@ -2886,73 +2961,51 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
             ) : (
               <>
             {activeTab === 'exam' && (
-              <div className="space-y-4 mb-5 max-w-lg mx-auto">
-                <div className="flex bg-slate-900/40 p-1.5 rounded-xl border border-zinc-900 w-full gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setExamMode('verify')}
-                    className={`flex-1 py-2.5 px-2 text-center rounded-lg font-heading transition-all cursor-pointer flex flex-col items-center justify-center ${
-                      examMode === 'verify'
-                        ? 'bg-[#FF3B3F] text-white shadow-md font-bold'
-                        : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    <span className="font-black text-[10.5px] uppercase tracking-wider">Existing Student</span>
-                    <span className="text-[9px] opacity-85 font-medium mt-0.5 font-sans">पहले से छात्र हैं (ID है)</span>
-                  </button>
+              <div className="bg-slate-900/60 border border-amber-500/35 p-6 sm:p-8 rounded-2xl max-w-2xl mx-auto text-center space-y-5 shadow-2xl">
+                <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center mx-auto">
+                  <GraduationCap className="w-7 h-7 text-amber-400" />
+                </div>
+                <div className="space-y-2">
+                  <span className="inline-flex items-center px-3 py-1 rounded-md bg-amber-500/10 border border-amber-500/30 text-[10px] font-heading font-black uppercase tracking-widest text-amber-300">
+                    Official Belt Exam Registration · LKCP-EX Admit Card
+                  </span>
+                  <h4 className="font-title text-xl sm:text-2xl font-extrabold text-white uppercase tracking-tight">
+                    Register on the Official Belt Exam Portal
+                  </h4>
+                  <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed max-w-lg mx-auto">
+                    Use <strong className="text-white">Existing Club Students</strong> (with LKCP Roll ID or Mobile) or <strong className="text-white">New Students</strong> tab on our unified Belt Exam Portal to receive your instant <span className="font-mono text-amber-400 font-bold">LKCP-EX-001</span> Official Admit Card &amp; WhatsApp Status Poster.
+                  </p>
+                  <p className="text-xs text-zinc-400 leading-relaxed max-w-lg mx-auto pt-1 border-t border-zinc-800/70">
+                    जुन्या (क्लब आयडी असलेल्या) आणि नवीन विद्यार्थ्यांसाठी बेल्ट परीक्षा नोंदणी व अधिकृत <strong>LKCP-EX</strong> हॉल तिकीट खालील बटणावर क्लिक करून मिळवा.
+                  </p>
+                </div>
+                <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-1">
                   <button
                     type="button"
                     onClick={() => {
-                      setExamMode('new');
-                      // Set defaults for direct registration
-                      setParentName('');
-                      setParentPhone('');
-                      setBranch(DOJO_BRANCHES[0].name);
-                      setTargetBelt(BELT_LEVELS[1].name); // Yellow Belt
-                      setCoachName('');
+                      if (onNavigate) {
+                        onNavigate('belt-exam');
+                      } else {
+                        window.location.hash = '#belt-exam';
+                      }
                     }}
-                    className={`flex-1 py-2.5 px-2 text-center rounded-lg font-heading transition-all cursor-pointer flex flex-col items-center justify-center ${
-                      examMode === 'new'
-                        ? 'bg-[#FF3B3F] text-white shadow-md font-bold'
-                        : 'text-zinc-400 hover:text-white'
-                    }`}
+                    className="w-full sm:w-auto bg-gradient-to-r from-[#FF2A35] to-rose-600 hover:from-red-500 hover:to-rose-500 text-white font-heading font-black text-xs uppercase tracking-wider px-6 py-3.5 rounded-xl transition-all cursor-pointer inline-flex items-center justify-center gap-2 shadow-lg shadow-red-600/20"
                   >
-                    <span className="font-black text-[10.5px] uppercase tracking-wider">School Student</span>
-                    <span className="text-[9px] opacity-85 font-medium mt-0.5 font-sans">स्कूल के छात्र (ID नहीं है)</span>
+                    <span>Open Belt Exam Registration</span>
+                    <ArrowRight className="w-4 h-4" />
                   </button>
-                </div>
-
-                {/* Elegant Bilingual Explainer Alert Box */}
-                <div className="bg-slate-950/80 border border-zinc-900 rounded-xl p-4 text-left space-y-3 shadow-inner">
-                  <div className="flex items-start space-x-3">
-                    <Info className="w-4 h-4 text-[#FF3B3F] mt-0.5 shrink-0" />
-                    <div className="space-y-2 text-[11px] leading-relaxed">
-                      {examMode === 'verify' ? (
-                        <>
-                          <div className="text-zinc-300 font-sans">
-                            <span className="text-[#FF3B3F] font-bold">English:</span> Use this if your child is already registered with us and has a Karate Roll ID (e.g. <strong className="text-white font-mono">LKCP-2026-004</strong>).
-                          </div>
-                          <div className="text-zinc-400 border-t border-zinc-900/60 pt-2 font-sans">
-                            <span className="text-[#FF3B3F] font-bold">हिंदी में:</span> इस विकल्प को तब चुनें जब आपके बच्चे के पास पहले से ही कराटे रोल ID (<strong className="text-zinc-200 font-mono">LKCP-</strong> से शुरू होने वाला) मौजूद हो।
-                          </div>
-                        </>
-                      ) : (
-                        <>
-                          <div className="text-zinc-300 font-sans">
-                            <span className="text-[#FF3B3F] font-bold">English:</span> Use this for school students who do not have an ID yet. Fill out the form, and a unique Roll ID will be created and activated instantly.
-                          </div>
-                          <div className="text-zinc-400 border-t border-zinc-900/60 pt-2 font-sans">
-                            <span className="text-[#FF3B3F] font-bold">हिंदी में:</span> नए स्कूली छात्रों के लिए इस विकल्प को चुनें जिनके पास अभी कराटे रोल ID नहीं है। फॉर्म भरें, और सबमिट करते ही एक नया रोल ID तुरंत बन जाएगा।
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTabState('progress')}
+                    className="w-full sm:w-auto bg-slate-950 hover:bg-slate-900 border border-zinc-800 text-zinc-200 font-heading font-black text-xs uppercase tracking-wider px-5 py-3.5 rounded-xl transition-all cursor-pointer"
+                  >
+                    Check Saved Student Profile
+                  </button>
                 </div>
               </div>
             )}
 
-            {(activeTab === 'progress' || examMode === 'verify') ? (
+            {(activeTab === 'progress') ? (
               <div className="bg-slate-900/40 border border-zinc-900 p-6 sm:p-8 rounded-2xl relative shadow-2xl">
                 <div className="absolute top-0 inset-x-0 h-[2px] bg-gradient-to-r from-transparent via-yellow-500/30 to-transparent" />
                 
@@ -3091,9 +3144,9 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                   <h4 className="font-title text-base font-extrabold text-white uppercase flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2">
                     <span className="flex items-center gap-2">
                       <GraduationCap className="w-5 h-5 text-red-500" />
-                      School Student Registration
+                      New Student Registration
                     </span>
-                    <span className="text-xs text-red-400 font-sans font-medium">/ स्कूल छात्र परीक्षा पंजीकरण (बिना ID)</span>
+                    <span className="text-xs text-red-400 font-sans font-medium">/ नए छात्र परीक्षा पंजीकरण (बिना ID)</span>
                   </h4>
                   <p className="text-[11px] text-zinc-500 mt-1 leading-relaxed font-sans">
                     Fill out the fields below to register. A unique student Roll ID will be automatically generated! <br/>
@@ -3466,9 +3519,53 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
               </div>
             )}
 
-            {/* NEW EXAMS REGISTRATION FORM COMPONENT (Sleek Accordion) */}
+            {/* UNIFIED BELT EXAM REGISTRATION LAUNCHER */}
             <AnimatePresence>
               {(showExamForm || activeTab === 'exam') && !formSuccess && (
+                <div className="bg-slate-900/60 border border-amber-500/35 p-6 sm:p-8 rounded-2xl shadow-xl text-center space-y-4">
+                  <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center mx-auto">
+                    <GraduationCap className="w-6 h-6 text-amber-400" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <span className="inline-flex items-center px-2.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-[10px] font-heading font-black uppercase tracking-widest text-amber-300">
+                      Unified Belt Exam Portal · {activeStudent.studentId}
+                    </span>
+                    <h4 className="font-title text-lg sm:text-xl font-extrabold text-white uppercase tracking-tight">
+                      Register {activeStudent.fullName} for Next Belt Exam
+                    </h4>
+                    <p className="text-xs text-zinc-300 font-sans leading-relaxed max-w-md mx-auto">
+                      Click below to open the Official Belt Exam Registration page. Select <strong>Existing Club Students</strong> and enter <strong className="font-mono text-amber-300">{activeStudent.studentId}</strong> to get your instant <strong className="font-mono text-amber-300">LKCP-EX</strong> Admit Card &amp; WhatsApp Status Poster.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onNavigate) {
+                          onNavigate('belt-exam');
+                        } else {
+                          window.location.hash = '#belt-exam';
+                        }
+                      }}
+                      className="bg-gradient-to-r from-[#FF2A35] to-rose-600 hover:from-red-500 hover:to-rose-500 text-white font-heading font-black text-[11px] uppercase tracking-wider px-5 py-3 rounded-xl transition-all cursor-pointer inline-flex items-center gap-2 shadow-lg shadow-red-600/20"
+                    >
+                      <span>Open Belt Exam Registration</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowExamForm(false);
+                        setActiveTabState('progress');
+                      }}
+                      className="bg-slate-950 hover:bg-slate-900 border border-zinc-800 text-zinc-200 font-heading font-black text-[11px] uppercase tracking-wider px-4 py-3 rounded-xl transition-all cursor-pointer"
+                    >
+                      Back to Results
+                    </button>
+                  </div>
+                </div>
+              )}
+              {false && (showExamForm || activeTab === 'exam') && !formSuccess && (
                 !schedulesLoading && openExamSchedules.length === 0 ? (
                   <div className="bg-slate-900/50 border border-zinc-800 p-6 sm:p-8 rounded-2xl shadow-xl text-center space-y-4">
                     <div className="w-12 h-12 rounded-2xl bg-slate-950 border border-zinc-800 flex items-center justify-center mx-auto">
@@ -4029,8 +4126,11 @@ export default function StudentPortal({ initialTab = 'progress', initialStudentI
                             <button
                               type="button"
                               onClick={() => {
-                                setActiveTabState('exam');
-                                setShowExamForm(true);
+                                if (onNavigate) {
+                                  onNavigate('belt-exam');
+                                } else {
+                                  window.location.hash = '#belt-exam';
+                                }
                               }}
                               className="w-full bg-yellow-500 hover:bg-yellow-400 text-slate-950 font-heading font-black text-[10px] uppercase tracking-wider py-2 rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5 mt-1"
                             >

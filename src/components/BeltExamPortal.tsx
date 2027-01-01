@@ -33,17 +33,19 @@ import {
   Sparkles,
   Trophy,
   UserCheck,
-  UserPlus,
-  XCircle
+  UserPlus
 } from 'lucide-react';
 import { db, generateTemporaryExamId } from '../firebase';
 import {
+  Admission,
   BELT_LEVELS,
   DOJO_BRANCHES,
   ExamCandidate,
   ExamEvent,
   ExamStudentRecord,
+  MAX_EXAM_RESULT_CHECKS,
   buildExamStudentDocId,
+  findBeltIndex,
   getNextBeltName,
   isPassingGrade,
   normalizeExamBadgeQuery,
@@ -51,26 +53,73 @@ import {
 } from '../types';
 import { CANONICAL_LOGO_URL, CANONICAL_PRIMARY_PHONE } from '../seoData';
 import { safeLocalStorage } from '../utils/storage';
-import { getBeltColorHex, renderBeltStatusPosterBlob } from '../utils/examStatusPoster';
+import {
+  getBeltColorHex,
+  renderBeltStatusPosterBlob,
+  renderExamAdmitCardBlob,
+  renderRegistrationStatusPosterBlob
+} from '../utils/examStatusPoster';
 
 interface BeltExamPortalProps {
   initialMode?: 'register' | 'result';
   initialExamId?: string;
 }
 
+interface CombinedStudentMatch {
+  key: string;
+  studentId?: string;
+  studentName: string;
+  parentName?: string;
+  parentPhone: string;
+  branch: string;
+  schoolName?: string;
+  currentBelt: string;
+  source: 'club' | 'history';
+}
+
 const LAST_EXAM_ID_KEY = 'lkcp_last_temp_exam_id';
 const LAST_EXAM_EVENT_KEY = 'lkcp_last_temp_event_id';
+
+function expandRollIdCandidates(raw: string): string[] {
+  const cleaned = raw.trim().toUpperCase().replace(/\s+/g, '');
+  if (!cleaned) return [];
+  const set = new Set<string>([cleaned]);
+  const digits = cleaned.replace(/\D/g, '');
+  if (digits && !cleaned.startsWith('LKCPEX') && !cleaned.startsWith('EX')) {
+    const serial = parseInt(digits.slice(-4), 10);
+    if (!isNaN(serial) && serial > 0 && digits.length <= 8) {
+      const p3 = String(serial).padStart(3, '0');
+      const p4 = String(serial).padStart(4, '0');
+      const y = new Date().getFullYear();
+      [y, y - 1, y - 2].forEach((yr) => {
+        set.add(`LKCP-${yr}-${p3}`);
+        set.add(`LKCP-${yr}-${p4}`);
+        set.add(`LKCP-${yr}-${serial}`);
+      });
+    }
+  }
+  return Array.from(set);
+}
 
 export default function BeltExamPortal({
   initialMode = 'register',
   initialExamId = ''
 }: BeltExamPortalProps) {
   const [mode, setMode] = useState<'register' | 'result'>(initialExamId ? 'result' : initialMode);
+  const [regTab, setRegTab] = useState<'existing' | 'new'>('existing');
 
   // Events state (one-time bounded read, no onSnapshot)
   const [eventsLoading, setEventsLoading] = useState(true);
   const [events, setEvents] = useState<ExamEvent[]>([]);
   const [selectedEventId, setSelectedEventId] = useState('');
+
+  // Tab 1 Existing Club Student Search state
+  const [existingQueryInput, setExistingQueryInput] = useState('');
+  const [existingMatches, setExistingMatches] = useState<CombinedStudentMatch[]>([]);
+  const [existingLookupLoading, setExistingLookupLoading] = useState(false);
+  const [existingSearched, setExistingSearched] = useState(false);
+  const [linkedStudentId, setLinkedStudentId] = useState('');
+  const [appliedProfileKey, setAppliedProfileKey] = useState('');
 
   // Registration form fields
   const [studentName, setStudentName] = useState('');
@@ -84,17 +133,19 @@ export default function BeltExamPortal({
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
 
-  // Confirmation pass card state
+  // Confirmation Official Admit Card + Status Poster state
   const [registeredPass, setRegisteredPass] = useState<ExamCandidate | null>(null);
+  const [wasDuplicateRegistration, setWasDuplicateRegistration] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
+  const [admitActionBusy, setAdmitActionBusy] = useState<'idle' | 'admit' | 'poster'>('idle');
+  const [admitFeedback, setAdmitFeedback] = useState('');
 
-  // Returning student backend auto-suggest state
+  // Tab 2 returning student backend auto-suggest state
   const [matchedStudents, setMatchedStudents] = useState<ExamStudentRecord[]>([]);
   const [lookupStudentLoading, setLookupStudentLoading] = useState(false);
-  const [appliedStudentId, setAppliedStudentId] = useState<string>('');
   const lastQueriedPhoneRef = useRef<string>('');
 
-  // Result lookup & strict 1-time check state
+  // Result lookup & 5-check counter state
   const [savedRecentId, setSavedRecentId] = useState<string>(
     () => safeLocalStorage.getItem(LAST_EXAM_ID_KEY) || ''
   );
@@ -110,7 +161,7 @@ export default function BeltExamPortal({
   const [showCertModal, setShowCertModal] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
 
-  // Ceremonial wax-seal & 9:16 Status Poster state (0 extra database reads)
+  // Ceremonial wax-seal & 9:16 Result Status Poster state
   const [unsealedIds, setUnsealedIds] = useState<Record<string, boolean>>({});
   const [unsealingId, setUnsealingId] = useState<string | null>(null);
   const [showPosterModal, setShowPosterModal] = useState(false);
@@ -172,10 +223,175 @@ export default function BeltExamPortal({
     return map;
   }, [events]);
 
-  // Auto-suggest returning student profile + saved current belt when 10-digit mobile is entered
+  const applyCombinedMatch = (match: CombinedStudentMatch) => {
+    setStudentName(match.studentName);
+    if (match.parentName) setParentName(match.parentName);
+    if (match.parentPhone) setParentPhone(match.parentPhone);
+    if (match.branch) setBranch(match.branch);
+    if (match.schoolName) setSchoolName(match.schoolName);
+    const savedBelt = match.currentBelt || BELT_LEVELS[0].name;
+    setCurrentBelt(savedBelt);
+    setTargetBelt(getNextBeltName(savedBelt));
+    setLinkedStudentId(match.studentId || '');
+    setAppliedProfileKey(match.key);
+    setFormError('');
+  };
+
+  const handleSwitchRegTab = (tab: 'existing' | 'new') => {
+    setRegTab(tab);
+    setFormError('');
+    if (tab === 'new') {
+      setLinkedStudentId('');
+      setAppliedProfileKey('');
+      setExistingMatches([]);
+      setExistingSearched(false);
+    }
+  };
+
+  // Search saved Club Admissions + Exam Student History by LKCP Roll ID or Mobile Number
+  const handleFindExistingStudent = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const raw = existingQueryInput.trim();
+    if (!raw) return;
+
+    setExistingLookupLoading(true);
+    setExistingSearched(true);
+    setFormError('');
+
+    try {
+      const mergedMap = new Map<string, CombinedStudentMatch>();
+      const phoneKey = normalizePhoneKey10(raw);
+      const rollCandidates = expandRollIdCandidates(raw);
+
+      const upsertMatch = (entry: CombinedStudentMatch) => {
+        const key = `${entry.studentName.trim().toLowerCase()}__${normalizePhoneKey10(entry.parentPhone)}`;
+        const prev = mergedMap.get(key);
+        if (!prev) {
+          mergedMap.set(key, { ...entry, key });
+        } else {
+          const prevBeltIdx = findBeltIndex(prev.currentBelt);
+          const nextBeltIdx = findBeltIndex(entry.currentBelt);
+          mergedMap.set(key, {
+            ...prev,
+            key,
+            studentId: entry.studentId || prev.studentId,
+            parentName: prev.parentName || entry.parentName,
+            schoolName: prev.schoolName || entry.schoolName,
+            branch: prev.branch || entry.branch,
+            currentBelt: nextBeltIdx >= prevBeltIdx ? entry.currentBelt : prev.currentBelt,
+            source: entry.studentId || prev.studentId ? 'club' : 'history'
+          });
+        }
+      };
+
+      const ingestAdmission = (adm: Admission) => {
+        upsertMatch({
+          key: '',
+          studentId: adm.studentId || '',
+          studentName: adm.fullName || 'Student',
+          parentName: adm.parentName || '',
+          parentPhone: adm.phone || adm.whatsApp || '',
+          branch: adm.branch || DOJO_BRANCHES[0].name,
+          schoolName: adm.schoolName || '',
+          currentBelt: adm.beltLevel || BELT_LEVELS[0].name,
+          source: 'club'
+        });
+      };
+
+      // 1. Search club admissions by Roll ID
+      if (rollCandidates.length > 0) {
+        try {
+          const rollSnap = await getDocs(
+            query(collection(db, 'admissions'), where('studentId', 'in', rollCandidates.slice(0, 10)), limit(10))
+          );
+          rollSnap.docs.forEach((d) => ingestAdmission({ id: d.id, ...(d.data() as Omit<Admission, 'id'>) }));
+        } catch {
+          // fallback below
+        }
+      }
+
+      // 2. Search club admissions & exam_students by 10-digit mobile
+      if (phoneKey.length >= 7) {
+        const phoneVariants = Array.from(new Set([raw.trim(), phoneKey, `+91${phoneKey}`, `91${phoneKey}`]));
+        try {
+          const admPhoneSnap = await getDocs(
+            query(collection(db, 'admissions'), where('phone', 'in', phoneVariants.slice(0, 10)), limit(10))
+          );
+          admPhoneSnap.docs.forEach((d) => ingestAdmission({ id: d.id, ...(d.data() as Omit<Admission, 'id'>) }));
+        } catch {
+          // ignore
+        }
+
+        try {
+          const admWaSnap = await getDocs(
+            query(collection(db, 'admissions'), where('whatsApp', 'in', phoneVariants.slice(0, 10)), limit(10))
+          );
+          admWaSnap.docs.forEach((d) => ingestAdmission({ id: d.id, ...(d.data() as Omit<Admission, 'id'>) }));
+        } catch {
+          // ignore
+        }
+
+        try {
+          const stuSnap = await getDocs(
+            query(collection(db, 'exam_students'), where('phoneKey', '==', phoneKey), limit(10))
+          );
+          stuSnap.docs.forEach((d) => {
+            const stu = { id: d.id, ...(d.data() as Omit<ExamStudentRecord, 'id'>) };
+            upsertMatch({
+              key: '',
+              studentId: stu.studentId || '',
+              studentName: stu.studentName,
+              parentName: stu.parentName || '',
+              parentPhone: stu.parentPhone,
+              branch: stu.branch || DOJO_BRANCHES[0].name,
+              schoolName: stu.schoolName || '',
+              currentBelt: stu.currentBelt || BELT_LEVELS[0].name,
+              source: stu.studentId ? 'club' : 'history'
+            });
+          });
+        } catch {
+          // ignore
+        }
+      }
+
+      // 3. Bounded fallback scan on admissions if formatted mobile/roll ID varied
+      if (mergedMap.size === 0) {
+        const fallbackSnap = await getDocs(query(collection(db, 'admissions'), limit(80)));
+        const qUpper = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+        fallbackSnap.docs.forEach((d) => {
+          const adm = { id: d.id, ...(d.data() as Omit<Admission, 'id'>) };
+          const idClean = (adm.studentId || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+          const p10 = normalizePhoneKey10(adm.phone);
+          const w10 = normalizePhoneKey10(adm.whatsApp);
+          const rollMatch = rollCandidates.some((rc) => rc.replace(/[^A-Z0-9]/g, '') === idClean);
+          const phoneMatch = phoneKey.length >= 7 && (p10 === phoneKey || w10 === phoneKey);
+          const subMatch = qUpper.length >= 4 && idClean.endsWith(qUpper);
+          if (rollMatch || phoneMatch || subMatch) {
+            ingestAdmission(adm);
+          }
+        });
+      }
+
+      const list = Array.from(mergedMap.values());
+      setExistingMatches(list);
+      if (list.length === 1) {
+        applyCombinedMatch(list[0]);
+      } else if (list.length === 0) {
+        setLinkedStudentId('');
+        setAppliedProfileKey('');
+      }
+    } catch (err) {
+      console.error('Existing student lookup error:', err);
+      setExistingMatches([]);
+    } finally {
+      setExistingLookupLoading(false);
+    }
+  };
+
+  // Tab 2 returning student backend auto-suggest when 10-digit mobile is entered
   useEffect(() => {
     const phoneKey = normalizePhoneKey10(parentPhone);
-    if (mode !== 'register' || !selectedEvent || phoneKey.length !== 10) {
+    if (mode !== 'register' || regTab !== 'new' || !selectedEvent || phoneKey.length !== 10) {
       if (phoneKey.length < 10) {
         setMatchedStudents([]);
         lastQueriedPhoneRef.current = '';
@@ -206,7 +422,7 @@ export default function BeltExamPortal({
     return () => {
       cancelled = true;
     };
-  }, [parentPhone, mode, selectedEvent]);
+  }, [parentPhone, mode, regTab, selectedEvent]);
 
   const handleApplySavedStudent = (stu: ExamStudentRecord) => {
     setStudentName(stu.studentName);
@@ -216,7 +432,8 @@ export default function BeltExamPortal({
     const savedBelt = stu.currentBelt || BELT_LEVELS[0].name;
     setCurrentBelt(savedBelt);
     setTargetBelt(getNextBeltName(savedBelt));
-    setAppliedStudentId(stu.id);
+    if (stu.studentId) setLinkedStudentId(stu.studentId);
+    setAppliedProfileKey(stu.id);
   };
 
   // Trigger automatic search ONLY if Result Tab is unlocked and initialExamId was supplied
@@ -235,6 +452,7 @@ export default function BeltExamPortal({
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
+    setAdmitFeedback('');
 
     if (!selectedEvent) {
       setFormError('Exam registration is currently closed. Please contact Sensei.');
@@ -245,6 +463,8 @@ export default function BeltExamPortal({
     const cleanParent = parentName.trim().slice(0, 120);
     const cleanPhone = parentPhone.trim().slice(0, 24);
     const cleanSchool = schoolName.trim().slice(0, 160);
+    const cleanRollId = linkedStudentId.trim().slice(0, 40);
+    const phoneKey = normalizePhoneKey10(cleanPhone);
 
     if (!cleanStudent) {
       setFormError('Please enter the student full name.');
@@ -261,6 +481,38 @@ export default function BeltExamPortal({
 
     setSubmitting(true);
     try {
+      // Duplicate Registration Prevention for this Exam Event
+      try {
+        const evCandSnap = await getDocs(
+          query(collection(db, 'exam_candidates'), where('eventId', '==', selectedEvent.id), limit(250))
+        );
+        const normName = cleanStudent.toLowerCase();
+        const existingDoc = evCandSnap.docs.find((d) => {
+          const data = d.data() as Omit<ExamCandidate, 'id'>;
+          if (cleanRollId && data.studentId && data.studentId.toUpperCase() === cleanRollId.toUpperCase()) {
+            return true;
+          }
+          const candPhoneKey = normalizePhoneKey10(data.parentPhone);
+          const candName = (data.studentName || '').trim().toLowerCase();
+          return Boolean(phoneKey && candPhoneKey === phoneKey && candName === normName);
+        });
+
+        if (existingDoc) {
+          const existingPass: ExamCandidate = {
+            id: existingDoc.id,
+            ...(existingDoc.data() as Omit<ExamCandidate, 'id'>)
+          };
+          safeLocalStorage.setItem(LAST_EXAM_ID_KEY, existingPass.examId);
+          safeLocalStorage.setItem(LAST_EXAM_EVENT_KEY, selectedEvent.id);
+          setSavedRecentId(existingPass.examId);
+          setWasDuplicateRegistration(true);
+          setRegisteredPass(existingPass);
+          return;
+        }
+      } catch (dupErr) {
+        console.warn('Duplicate check skipped cleanly:', dupErr);
+      }
+
       const { examId, badgeNumber, docId } = await generateTemporaryExamId(selectedEvent.id);
       const now = Date.now();
 
@@ -268,6 +520,8 @@ export default function BeltExamPortal({
         examId,
         badgeNumber,
         eventId: selectedEvent.id,
+        ...(cleanRollId ? { studentId: cleanRollId } : {}),
+        registrationType: regTab,
         examTitle: selectedEvent.title.slice(0, 140),
         examDate: selectedEvent.examDate.slice(0, 64),
         venueDetails: selectedEvent.venueDetails.slice(0, 300),
@@ -291,14 +545,14 @@ export default function BeltExamPortal({
 
       await setDoc(doc(db, 'exam_candidates', docId), candidateRecord);
 
-      // Persist/update backend student belt history for automatic next-exam suggestion
-      const phoneKey = normalizePhoneKey10(cleanPhone);
+      // Persist/update backend student belt history for ALL future belt exams
       if (phoneKey.length >= 7) {
         const studentDocId = buildExamStudentDocId(phoneKey, cleanStudent);
         try {
           const existingSnap = await getDoc(doc(db, 'exam_students', studentDocId));
           if (!existingSnap.exists()) {
             await setDoc(doc(db, 'exam_students', studentDocId), {
+              ...(cleanRollId ? { studentId: cleanRollId } : {}),
               phoneKey,
               studentName: cleanStudent,
               parentName: cleanParent,
@@ -316,6 +570,7 @@ export default function BeltExamPortal({
           } else {
             const prevData = existingSnap.data() as Omit<ExamStudentRecord, 'id'>;
             await updateDoc(doc(db, 'exam_students', studentDocId), {
+              ...(cleanRollId ? { studentId: cleanRollId } : {}),
               parentName: cleanParent,
               parentPhone: cleanPhone,
               branch: branch.slice(0, 120),
@@ -336,13 +591,18 @@ export default function BeltExamPortal({
       safeLocalStorage.setItem(LAST_EXAM_EVENT_KEY, selectedEvent.id);
       setSavedRecentId(examId);
 
+      setWasDuplicateRegistration(false);
       setRegisteredPass({ id: docId, ...candidateRecord });
       setStudentName('');
       setParentName('');
       setParentPhone('');
       setSchoolName('');
       setMatchedStudents([]);
-      setAppliedStudentId('');
+      setExistingMatches([]);
+      setExistingQueryInput('');
+      setExistingSearched(false);
+      setLinkedStudentId('');
+      setAppliedProfileKey('');
       lastQueriedPhoneRef.current = '';
 
       try {
@@ -358,8 +618,8 @@ export default function BeltExamPortal({
     }
   };
 
-  // Enforce strict 1-time result check once results are published & graded
-  const applyOneTimeResultViewCheck = async (
+  // Enforce up to 5 result checks once results are published & graded
+  const applyResultViewCheck = async (
     cand: ExamCandidate,
     evMap: Map<string, ExamEvent>
   ) => {
@@ -368,56 +628,82 @@ export default function BeltExamPortal({
     const graded = cand.status === 'passed' || cand.status === 'failed';
     if (!published || !graded) return;
 
-    // Already unlocked during this exact screen session so parent can read & download PDF freely
+    // Already unlocked during this screen session so parent can read, download PDF & save poster freely
     if (sessionUnlockedIds[cand.id]) return;
 
-    const pendingLocalTs = Number(safeLocalStorage.getItem(`lkcp_pending_lock_${cand.id}`) || '0');
-    const blockedLocally = pendingLocalTs > 0 && pendingLocalTs >= (cand.updatedAt || 0);
+    const currentDbCount = cand.resultViewedCount || 0;
+    const localCountKey = `lkcp_result_views_${cand.id}_${cand.gradedAt || 0}`;
+    const localCount = Number(safeLocalStorage.getItem(localCountKey) || '0');
 
-    if (cand.resultViewLocked === true || blockedLocally) {
+    if (
+      cand.resultViewLocked === true ||
+      currentDbCount >= MAX_EXAM_RESULT_CHECKS ||
+      localCount >= MAX_EXAM_RESULT_CHECKS
+    ) {
       setLockedCandidateIds((prev) => ({ ...prev, [cand.id]: true }));
       return;
     }
 
-    // First valid view! Keep visible on this current screen session and lock subsequent checks
-    setSessionUnlockedIds((prev) => ({ ...prev, [cand.id]: true }));
-
+    const nextCount = currentDbCount + 1;
+    const shouldLockAfterThis = nextCount >= MAX_EXAM_RESULT_CHECKS;
     const now = Date.now();
+
+    setSessionUnlockedIds((prev) => ({ ...prev, [cand.id]: true }));
+    setFoundCandidates((prev) =>
+      prev.map((item) =>
+        item.id === cand.id
+          ? {
+              ...item,
+              resultViewedCount: nextCount,
+              resultViewLocked: shouldLockAfterThis,
+              resultViewedAt: now
+            }
+          : item
+      )
+    );
+
     try {
       await updateDoc(doc(db, 'exam_candidates', cand.id), {
-        resultViewLocked: true,
+        resultViewLocked: shouldLockAfterThis,
         resultViewedAt: now,
-        resultViewedCount: (cand.resultViewedCount || 0) + 1,
+        resultViewedCount: nextCount,
         updatedAt: now
       });
-      safeLocalStorage.removeItem(`lkcp_pending_lock_${cand.id}`);
+      safeLocalStorage.setItem(localCountKey, String(nextCount));
     } catch (lockErr) {
-      console.warn('Result lock offline fallback activated:', lockErr);
-      safeLocalStorage.setItem(`lkcp_pending_lock_${cand.id}`, String(now));
+      console.warn('Result check counter offline fallback activated:', lockErr);
+      safeLocalStorage.setItem(localCountKey, String(Math.max(localCount + 1, nextCount)));
     }
   };
 
+  // Unified Result Day lookup accepting LKCP-EX-001, EX-001, badge 15, Roll ID (LKCP-2026-101), or Mobile Number
   const runLookup = async (rawValue: string) => {
     if (!isAnyResultTabOpen) {
       setLookupError('Exam results are closed until Result Day.');
       return;
     }
 
-    setLookupError('');
-    setFoundCandidates([]);
-    setActiveCandidateIndex(0);
-
-    const { examId } = normalizeExamBadgeQuery(rawValue);
-    if (!examId) {
-      setLookupError('Enter a valid Temporary Exam ID like EX-001 or badge number like 15.');
+    const trimmed = rawValue.trim();
+    if (!trimmed) {
+      setLookupError('Enter your Exam ID (LKCP-EX-001), Club Roll ID, or 10-digit Mobile Number.');
       return;
     }
 
+    setLookupError('');
+    setFoundCandidates([]);
+    setActiveCandidateIndex(0);
     setLookupLoading(true);
-    try {
-      const results: ExamCandidate[] = [];
 
-      // Fast 1-read attempt against published or active event document key first (minimal quota use)
+    try {
+      const resultsMap = new Map<string, ExamCandidate>();
+      const addDocCand = (id: string, data: Omit<ExamCandidate, 'id'>) => {
+        resultsMap.set(id, { id, ...data });
+      };
+
+      const { examId, legacyExamId } = normalizeExamBadgeQuery(trimmed);
+      const phoneKey = normalizePhoneKey10(trimmed);
+      const rollCandidates = expandRollIdCandidates(trimmed);
+
       const preferredEventId =
         events.find((ev) => ev.resultsPublished && ev.isActive)?.id ||
         events.find((ev) => ev.resultsPublished)?.id ||
@@ -425,37 +711,71 @@ export default function BeltExamPortal({
         safeLocalStorage.getItem(LAST_EXAM_EVENT_KEY) ||
         '';
 
-      if (preferredEventId) {
-        const safeEventKey = preferredEventId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
-        const directRef = doc(db, 'exam_candidates', `${safeEventKey}__${examId}`);
-        const directSnap = await getDoc(directRef);
-        if (directSnap.exists()) {
-          results.push({
-            id: directSnap.id,
-            ...(directSnap.data() as Omit<ExamCandidate, 'id'>)
-          });
+      // Path A: Badge / Exam ID query (supports LKCP-EX-001, EX-001, or numeric badge)
+      if (examId) {
+        if (preferredEventId) {
+          const safeEventKey = preferredEventId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+          for (const candidateKey of [examId, legacyExamId].filter(Boolean) as string[]) {
+            try {
+              const directSnap = await getDoc(doc(db, 'exam_candidates', `${safeEventKey}__${candidateKey}`));
+              if (directSnap.exists()) {
+                addDocCand(directSnap.id, directSnap.data() as Omit<ExamCandidate, 'id'>);
+              }
+            } catch {
+              // continue
+            }
+          }
         }
+
+        if (resultsMap.size === 0) {
+          const idChoices = [examId, legacyExamId].filter(Boolean) as string[];
+          const qSnap = await getDocs(
+            query(collection(db, 'exam_candidates'), where('examId', 'in', idChoices), limit(10))
+          );
+          qSnap.docs.forEach((d) => addDocCand(d.id, d.data() as Omit<ExamCandidate, 'id'>));
+        }
+      } else if (phoneKey.length >= 10 && !trimmed.toUpperCase().includes('LKCP')) {
+        // Path B: 10-Digit Parent Mobile lookup (works for both Existing & New students!)
+        const phoneVariants = Array.from(new Set([trimmed, phoneKey, `+91${phoneKey}`, `91${phoneKey}`]));
+        try {
+          const phoneSnap = await getDocs(
+            query(collection(db, 'exam_candidates'), where('parentPhone', 'in', phoneVariants.slice(0, 10)), limit(15))
+          );
+          phoneSnap.docs.forEach((d) => addDocCand(d.id, d.data() as Omit<ExamCandidate, 'id'>));
+        } catch {
+          // fallback below
+        }
+
+        // Fallback bounded query against published events in case phone was saved with spaces/hyphens
+        if (resultsMap.size === 0) {
+          const pubEvents = events.filter((ev) => ev.resultsPublished).slice(0, 3);
+          for (const pev of pubEvents) {
+            const evSnap = await getDocs(
+              query(collection(db, 'exam_candidates'), where('eventId', '==', pev.id), limit(250))
+            );
+            evSnap.docs.forEach((d) => {
+              const data = d.data() as Omit<ExamCandidate, 'id'>;
+              if (normalizePhoneKey10(data.parentPhone) === phoneKey) {
+                addDocCand(d.id, data);
+              }
+            });
+          }
+        }
+      } else if (rollCandidates.length > 0) {
+        // Path C: Permanent Club Roll ID lookup (e.g. LKCP-2026-101)
+        const rollSnap = await getDocs(
+          query(collection(db, 'exam_candidates'), where('studentId', 'in', rollCandidates.slice(0, 10)), limit(15))
+        );
+        rollSnap.docs.forEach((d) => addDocCand(d.id, d.data() as Omit<ExamCandidate, 'id'>));
       }
 
-      // Bounded query across exam_candidates by normalized examId only if direct read missed
-      if (results.length === 0) {
-        const qSnap = await getDocs(
-          query(collection(db, 'exam_candidates'), where('examId', '==', examId), limit(5))
-        );
-        qSnap.docs.forEach((d) => {
-          results.push({
-            id: d.id,
-            ...(d.data() as Omit<ExamCandidate, 'id'>)
-          });
-        });
-      }
+      const results = Array.from(resultsMap.values());
 
       if (results.length === 0) {
         setLookupError(
-          `No registration found for ${examId}. Double-check your badge number or contact Sensei on WhatsApp.`
+          `No belt exam record found for "${trimmed}". Try your Exam ID (LKCP-EX-001), Club Roll ID, or 10-digit Mobile Number.`
         );
       } else {
-        // Use cached event map first; only read Firestore if candidate's event is missing
         const updatedEventMap = new Map<string, ExamEvent>(eventById);
         const missingEventIds = Array.from(
           new Set(results.map((r) => r.eventId).filter((id) => Boolean(id) && !updatedEventMap.has(id)))
@@ -472,7 +792,7 @@ export default function BeltExamPortal({
                 freshEvents.push(evObj);
               }
             } catch {
-              // Ignore single event lookup failure
+              // ignore
             }
           }
           if (freshEvents.length > 0) {
@@ -484,13 +804,22 @@ export default function BeltExamPortal({
           }
         }
 
-        results.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        // Prioritize published exam events first, then newest registration
+        results.sort((a, b) => {
+          const aPub = updatedEventMap.get(a.eventId)?.resultsPublished ? 1 : 0;
+          const bPub = updatedEventMap.get(b.eventId)?.resultsPublished ? 1 : 0;
+          if (bPub !== aPub) return bPub - aPub;
+          return (b.createdAt || 0) - (a.createdAt || 0);
+        });
+
         setFoundCandidates(results);
-        safeLocalStorage.setItem(LAST_EXAM_ID_KEY, examId);
-        setSavedRecentId(examId);
+        if (results[0]?.examId) {
+          safeLocalStorage.setItem(LAST_EXAM_ID_KEY, results[0].examId);
+          setSavedRecentId(results[0].examId);
+        }
 
         if (results[0]) {
-          await applyOneTimeResultViewCheck(results[0], updatedEventMap);
+          await applyResultViewCheck(results[0], updatedEventMap);
         }
       }
     } catch (err) {
@@ -508,7 +837,7 @@ export default function BeltExamPortal({
 
   const activeCandidate = foundCandidates[activeCandidateIndex] || null;
   const activeCandidateEvent = activeCandidate ? eventById.get(activeCandidate.eventId) : undefined;
-  // Strict CET Result Day Gate: event.resultsPublished controls visibility for all candidates in that exam
+  // Strict Result Day Gate: event.resultsPublished controls visibility for all candidates in that exam
   const isResultPublished = Boolean(
     activeCandidate &&
       (activeCandidateEvent
@@ -518,7 +847,7 @@ export default function BeltExamPortal({
   const isGraded = Boolean(
     activeCandidate && (activeCandidate.status === 'passed' || activeCandidate.status === 'failed')
   );
-  const isOneTimeViewBlocked = Boolean(
+  const isResultViewBlocked = Boolean(
     activeCandidate &&
       isResultPublished &&
       isGraded &&
@@ -528,7 +857,7 @@ export default function BeltExamPortal({
   const canDownloadCertificate = Boolean(
     activeCandidate &&
       isResultPublished &&
-      !isOneTimeViewBlocked &&
+      !isResultViewBlocked &&
       activeCandidate.status === 'passed' &&
       isPassingGrade(activeCandidate.grade)
   );
@@ -539,6 +868,74 @@ export default function BeltExamPortal({
     }
     setCopiedId(true);
     setTimeout(() => setCopiedId(false), 2500);
+  };
+
+  const triggerPngDownload = (blob: Blob, fileName: string) => {
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+  };
+
+  const handleDownloadAdmitCard = async () => {
+    if (!registeredPass || admitActionBusy !== 'idle') return;
+    setAdmitFeedback('');
+    setAdmitActionBusy('admit');
+    try {
+      const blob = await renderExamAdmitCardBlob(registeredPass);
+      const safeName = registeredPass.studentName.replace(/[^a-zA-Z0-9]+/g, '_');
+      triggerPngDownload(blob, `LKCP_Admit_Card_${registeredPass.examId}_${safeName}.png`);
+      setAdmitFeedback('Saved Official Admit Card PNG to your device!');
+    } catch (err) {
+      console.error('Admit Card download failed:', err);
+      setAdmitFeedback('Could not export Admit Card image right now. You can use Print Pass.');
+    } finally {
+      setAdmitActionBusy('idle');
+    }
+  };
+
+  const handleShareRegistrationPoster = async () => {
+    if (!registeredPass || admitActionBusy !== 'idle') return;
+    setAdmitFeedback('');
+    setAdmitActionBusy('poster');
+    try {
+      const blob = await renderRegistrationStatusPosterBlob(registeredPass);
+      const safeName = registeredPass.studentName.replace(/[^a-zA-Z0-9]+/g, '_');
+      const fileName = `LKCP_Exam_Status_${registeredPass.examId}_${safeName}.png`;
+
+      if (typeof navigator !== 'undefined' && typeof File !== 'undefined') {
+        const posterFile = new File([blob], fileName, { type: 'image/png' });
+        const shareData = {
+          files: [posterFile],
+          title: `${registeredPass.studentName} — Ready for ${registeredPass.targetBelt} Exam!`,
+          text: `Excited! ${registeredPass.studentName} is registered for the ${registeredPass.targetBelt} Belt Exam at Lions Karate Club Pune (${registeredPass.examDate}). Register online: https://lionskarateclubpune.in/#belt-exam`
+        };
+
+        if (navigator.canShare && navigator.canShare({ files: [posterFile] })) {
+          try {
+            await navigator.share(shareData);
+            setAdmitFeedback('Shared your 9:16 Status Poster! Post it on WhatsApp Status to inspire others.');
+            return;
+          } catch (shareErr: any) {
+            if (shareErr?.name === 'AbortError') return;
+          }
+        }
+      }
+
+      triggerPngDownload(blob, fileName);
+      setAdmitFeedback(
+        'Saved 9:16 WhatsApp Status Poster PNG! Open WhatsApp Status and select this image from your Gallery.'
+      );
+    } catch (err) {
+      console.error('Registration poster export failed:', err);
+      setAdmitFeedback('Unable to create Status Poster image right now.');
+    } finally {
+      setAdmitActionBusy('idle');
+    }
   };
 
   const handleDownloadCertificatePDF = async () => {
@@ -598,17 +995,6 @@ export default function BeltExamPortal({
     window.setTimeout(completeUnseal, 360);
   };
 
-  const triggerPosterPngDownload = (blob: Blob, fileName: string) => {
-    const objectUrl = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = objectUrl;
-    link.download = fileName;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
-  };
-
   const handleSaveOrShareStatusPoster = async (action: 'share' | 'download') => {
     if (!activeCandidate || !canDownloadCertificate || posterBusyAction !== 'idle') return;
     setPosterFeedback('');
@@ -636,12 +1022,11 @@ export default function BeltExamPortal({
             if (shareErr?.name === 'AbortError') {
               return;
             }
-            // Fall back cleanly to direct PNG download if share fails
           }
         }
       }
 
-      triggerPosterPngDownload(blob, fileName);
+      triggerPngDownload(blob, fileName);
       setPosterFeedback(
         action === 'share'
           ? 'Saved PNG poster to device — select it from Gallery to post on WhatsApp Status!'
@@ -655,23 +1040,29 @@ export default function BeltExamPortal({
     }
   };
 
+  const checksUsed = activeCandidate?.resultViewedCount || 0;
+  const checksRemaining = Math.max(0, MAX_EXAM_RESULT_CHECKS - checksUsed);
+
   return (
     <section className="max-w-4xl mx-auto space-y-8">
       {/* Header */}
-      <div className="text-center space-y-3 max-w-2xl mx-auto">
+      <div className="text-center space-y-3 max-w-2xl mx-auto no-print">
         <p className="text-xs font-mono uppercase tracking-[0.2em] text-amber-400">
           Lions Karate Club Pune · Belt Examination Desk
         </p>
         <h1 className="font-title text-3xl sm:text-5xl font-black text-white uppercase tracking-tight leading-tight">
           Belt Exam Registration &amp; Results
         </h1>
+        <p className="text-xs sm:text-sm font-medium text-amber-300/90">
+          बेल्ट परीक्षा नोंदणी व निकाल पोर्टल
+        </p>
         <p className="text-sm text-zinc-400 leading-relaxed">
-          Register for the upcoming belt exam to receive your temporary badge ID (<span className="font-mono text-zinc-200">EX-001</span>), or enter your Exam ID after the test to view your result and download a passing digital certificate.
+          Register as an existing club member or new student to receive your official Admit Card &amp; Exam ID (<span className="font-mono text-zinc-200">LKCP-EX-001</span>), and check your official result &amp; PDF certificate on Result Day.
         </p>
       </div>
 
       {/* Mode Switcher */}
-      <div className="flex p-1.5 bg-slate-950 border border-zinc-800 rounded-xl max-w-xl mx-auto gap-1.5">
+      <div className="flex flex-col sm:flex-row p-1.5 bg-slate-950 border border-zinc-800 rounded-xl max-w-2xl mx-auto gap-1.5 no-print">
         <button
           type="button"
           onClick={() => setMode('register')}
@@ -682,7 +1073,7 @@ export default function BeltExamPortal({
           }`}
         >
           <UserPlus className="w-4 h-4 shrink-0" />
-          <span>Register for Exam</span>
+          <span>Register / परीक्षा नोंदणी</span>
         </button>
         <button
           type="button"
@@ -702,7 +1093,7 @@ export default function BeltExamPortal({
           ) : (
             <Award className="w-4 h-4 shrink-0" />
           )}
-          <span>Check Result &amp; PDF</span>
+          <span>Check Result &amp; PDF / निकाल पहा</span>
           {!eventsLoading && !isAnyResultTabOpen && (
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/60 border border-zinc-700 text-zinc-400">
               Closed
@@ -715,99 +1106,190 @@ export default function BeltExamPortal({
       {mode === 'register' && (
         <div className="space-y-6">
           {registeredPass ? (
-            /* THANK-YOU PASS CARD */
-            <div className="bg-slate-950 border border-emerald-500/40 rounded-2xl p-6 sm:p-10 space-y-6 text-center shadow-2xl">
-              <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mx-auto">
-                <CheckCircle2 className="w-8 h-8 text-emerald-400" />
-              </div>
-
-              <div className="space-y-2">
-                <p className="text-xs font-mono uppercase tracking-[0.2em] text-emerald-400">
-                  Thank You · Registration Confirmed
-                </p>
-                <h2 className="font-title text-2xl sm:text-4xl font-black text-white uppercase">
-                  You Are Registered, {registeredPass.studentName}!
-                </h2>
-                <p className="text-sm text-zinc-400 max-w-lg mx-auto">
-                  Keep this temporary Exam ID safe. On exam day, Sensei will mark this badge number on your hand or chest tag, and you will use this exact ID to check your result.
-                </p>
-              </div>
-
-              {/* Big Tabular Badge ID Box */}
-              <div className="max-w-sm mx-auto bg-black border border-amber-500/50 rounded-2xl p-6 space-y-3">
-                <span className="text-[11px] font-mono uppercase tracking-widest text-zinc-400 block">
-                  Your Temporary Exam ID
-                </span>
-                <div className="font-mono tabular-nums text-4xl sm:text-5xl font-black text-amber-400 tracking-wider">
-                  {registeredPass.examId}
+            /* OFFICIAL LKCP EXAM ADMIT CARD PASS */
+            <div className="space-y-5">
+              {wasDuplicateRegistration && (
+                <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs text-amber-200 text-center no-print">
+                  <strong>Already Registered / तुमची नोंदणी आधीच झालेली आहे:</strong> Showing your existing Admit Card for{' '}
+                  <strong className="font-mono text-amber-300">{registeredPass.examId}</strong> without creating a duplicate ID.
                 </div>
-                <p className="text-xs text-zinc-400 font-mono tabular-nums">
-                  Hand / Badge Number: #{String(registeredPass.badgeNumber).padStart(3, '0')}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => handleCopyExamId(registeredPass.examId)}
-                  className="w-full py-2.5 px-4 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 rounded-xl text-xs font-heading font-bold uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  {copiedId ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                  <span>{copiedId ? 'Exam ID Copied!' : 'Copy Exam ID'}</span>
-                </button>
-              </div>
+              )}
 
-              {/* Summary Metadata Row */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-zinc-800 text-left text-xs">
-                <div>
-                  <span className="text-zinc-500 block">Exam Event</span>
-                  <span className="text-white font-semibold block mt-0.5">
-                    {registeredPass.examTitle || 'Belt Grading Exam'} · {registeredPass.examDate}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-zinc-500 block">Target Belt</span>
-                  <span className="text-amber-400 font-semibold block mt-0.5">
-                    {registeredPass.currentBelt} → {registeredPass.targetBelt}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-zinc-500 block">Branch &amp; Venue</span>
-                  <span className="text-white font-semibold block mt-0.5">
-                    {registeredPass.branch}
-                    {registeredPass.schoolName ? ` · ${registeredPass.schoolName}` : ''}
-                  </span>
-                </div>
-              </div>
+              <div
+                id="official-lkcp-admit-card"
+                className="bg-slate-950 border-2 border-amber-500/60 rounded-2xl overflow-hidden shadow-2xl"
+              >
+                {/* Top Crimson & Gold Brand Ribbon */}
+                <div className="bg-gradient-to-r from-[#23090B] via-[#150A0C] to-slate-950 border-b border-amber-500/30 p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-center gap-3.5">
+                    <img
+                      src={CANONICAL_LOGO_URL}
+                      alt="Lions Karate Club Pune Logo"
+                      className="w-14 h-14 rounded-full object-cover border-2 border-amber-400 shrink-0"
+                      referrerPolicy="no-referrer"
+                    />
+                    <div className="text-left">
+                      <p className="font-title text-lg sm:text-xl font-black text-amber-300 uppercase tracking-wide">
+                        Lions Karate Club Pune
+                      </p>
+                      <p className="text-xs text-zinc-300 font-medium">
+                        Official Exam Admit Card · अधिकृत परीक्षा प्रवेशपत्र
+                      </p>
+                    </div>
+                  </div>
 
-              <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-                <a
-                  href={`https://wa.me/?text=${encodeURIComponent(
-                    `🥋 *Lions Karate Club Pune — Belt Exam Pass*\n\nStudent: *${registeredPass.studentName}*\nTemporary Exam ID: *${registeredPass.examId}* (Badge #${registeredPass.badgeNumber})\nExam: ${registeredPass.examTitle || 'Belt Grading'} (${registeredPass.examDate})\nTarget Belt: ${registeredPass.targetBelt}\n\nKeep this ID to check results and download the pass certificate after the exam!`
-                  )}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="py-3 px-5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-heading font-black uppercase tracking-wider inline-flex items-center gap-2 cursor-pointer"
-                >
-                  <MessageCircle className="w-4 h-4" />
-                  <span>Save on WhatsApp</span>
-                </a>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLookupInput(registeredPass.examId);
-                    setMode('result');
-                    runLookup(registeredPass.examId);
-                  }}
-                  className="py-3 px-5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-heading font-black uppercase tracking-wider inline-flex items-center gap-2 cursor-pointer"
-                >
-                  <Search className="w-4 h-4" />
-                  <span>View Registration Status</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRegisteredPass(null)}
-                  className="py-3 px-5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 rounded-xl text-xs font-heading font-bold uppercase tracking-wider cursor-pointer"
-                >
-                  Register Another Student
-                </button>
+                  {/* Tabular Exam ID Block */}
+                  <div className="bg-black border border-amber-500/50 rounded-xl px-4 py-2.5 text-center sm:text-right shrink-0">
+                    <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-400 block">
+                      Official Exam ID
+                    </span>
+                    <div className="font-mono tabular-nums text-2xl sm:text-3xl font-black text-amber-400 tracking-wider">
+                      {registeredPass.examId}
+                    </div>
+                    <span className="text-[11px] font-mono text-zinc-400 tabular-nums">
+                      Badge #{String(registeredPass.badgeNumber).padStart(3, '0')}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Admit Card Body */}
+                <div className="p-6 sm:p-8 space-y-6">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-zinc-800">
+                    <div className="space-y-1 text-left">
+                      <div className="flex items-center gap-2 text-xs font-mono text-emerald-400 uppercase tracking-wider">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>Registration Confirmed · नोंदणी पूर्ण</span>
+                      </div>
+                      <h2 className="font-title text-2xl sm:text-3xl font-black text-white uppercase">
+                        {registeredPass.studentName}
+                      </h2>
+                      <p className="text-xs text-zinc-400">
+                        {registeredPass.studentId ? (
+                          <span className="font-mono text-amber-300">Club Roll ID: {registeredPass.studentId} · </span>
+                        ) : null}
+                        <span>Parent: {registeredPass.parentName || 'Registered Parent'}</span>
+                      </p>
+                    </div>
+
+                    {/* Target Belt Color Badge */}
+                    <div className="bg-black border border-zinc-800 rounded-xl px-4 py-3 text-left sm:text-right shrink-0 space-y-1">
+                      <span className="text-[10px] font-mono uppercase tracking-widest text-zinc-400 block">
+                        Appearing For Target Belt
+                      </span>
+                      <div className="flex items-center sm:justify-end gap-2">
+                        <span
+                          className="w-4 h-4 rounded-full border border-white/30 shrink-0"
+                          style={{ backgroundColor: getBeltColorHex(registeredPass.targetBelt) }}
+                          aria-hidden="true"
+                        />
+                        <span className="font-title text-lg font-black text-amber-300 uppercase">
+                          {registeredPass.targetBelt}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-zinc-400 block">
+                        Current: {registeredPass.currentBelt}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Clean Unboxed Metadata Grid */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-left text-xs">
+                    <div className="p-3.5 rounded-xl bg-black border border-zinc-800/80">
+                      <span className="text-zinc-500 block">Exam Event &amp; Date</span>
+                      <span className="text-white font-semibold block mt-1">
+                        {registeredPass.examTitle || 'Belt Grading Exam'} · {registeredPass.examDate}
+                      </span>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-black border border-zinc-800/80">
+                      <span className="text-zinc-500 block">Branch &amp; Venue</span>
+                      <span className="text-white font-semibold block mt-1">
+                        {registeredPass.branch}
+                        {registeredPass.venueDetails ? ` · ${registeredPass.venueDetails}` : ''}
+                      </span>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-black border border-zinc-800/80">
+                      <span className="text-zinc-500 block">Fee &amp; Reporting</span>
+                      <span className="text-white font-semibold block mt-1">
+                        {registeredPass.feesStatus || 'Pay at Dojo'} · Show {registeredPass.examId} at Exam Gate
+                      </span>
+                    </div>
+                  </div>
+
+                  {admitFeedback && (
+                    <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/35 text-xs text-emerald-300 text-center no-print">
+                      {admitFeedback}
+                    </div>
+                  )}
+
+                  {/* Copy ID + 1-Tap Download / Print / WhatsApp Status Poster Actions */}
+                  <div className="flex flex-wrap items-center justify-center gap-3 pt-2 no-print">
+                    <button
+                      type="button"
+                      disabled={admitActionBusy !== 'idle'}
+                      onClick={handleDownloadAdmitCard}
+                      className="min-h-[44px] py-2.5 px-5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 rounded-xl text-xs font-heading font-black uppercase tracking-wider inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                    >
+                      <Download className="w-4 h-4 shrink-0" />
+                      <span>{admitActionBusy === 'admit' ? 'Saving Card...' : 'Download Admit Card'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={admitActionBusy !== 'idle'}
+                      onClick={handleShareRegistrationPoster}
+                      className="min-h-[44px] py-2.5 px-5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl text-xs font-heading font-black uppercase tracking-wider inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                    >
+                      <Share2 className="w-4 h-4 shrink-0" />
+                      <span>
+                        {admitActionBusy === 'poster' ? 'Creating Poster...' : 'Share to WhatsApp Status'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="min-h-[44px] py-2.5 px-4 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 rounded-xl text-xs font-heading font-bold uppercase tracking-wider inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                    >
+                      <Printer className="w-4 h-4 shrink-0" />
+                      <span>Print Pass</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleCopyExamId(registeredPass.examId)}
+                      className="min-h-[44px] py-2.5 px-4 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 rounded-xl text-xs font-heading font-bold uppercase tracking-wider inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                    >
+                      {copiedId ? <Check className="w-4 h-4 text-emerald-400 shrink-0" /> : <Copy className="w-4 h-4 shrink-0" />}
+                      <span>{copiedId ? 'Copied ID!' : `Copy ${registeredPass.examId}`}</span>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-center gap-3 pt-1 no-print">
+                    <a
+                      href={`https://wa.me/?text=${encodeURIComponent(
+                        `🥋 *Lions Karate Club Pune — Belt Exam Pass*\n\n${registeredPass.studentName} is ready for the *${registeredPass.targetBelt}* Belt Exam!\nExam ID: *${registeredPass.examId}*\nExam: ${registeredPass.examTitle || 'Belt Grading'} (${registeredPass.examDate})\n\nRegister online: https://lionskarateclubpune.in/#belt-exam`
+                      )}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-xs font-mono text-emerald-400 hover:underline inline-flex items-center gap-1.5"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>Send Text Pass on WhatsApp</span>
+                    </a>
+                    <span className="text-zinc-600" aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRegisteredPass(null);
+                        setWasDuplicateRegistration(false);
+                        setAdmitFeedback('');
+                      }}
+                      className="text-xs font-heading font-bold uppercase tracking-wider text-zinc-400 hover:text-white cursor-pointer"
+                    >
+                      Register Another Student
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           ) : eventsLoading ? (
@@ -827,8 +1309,11 @@ export default function BeltExamPortal({
                 <h2 className="font-title text-2xl font-black text-white uppercase">
                   Belt Exam Registration is Closed
                 </h2>
+                <p className="text-xs text-amber-300/90 font-medium">
+                  बेल्ट परीक्षा नोंदणी सध्या बंद आहे
+                </p>
                 <p className="text-sm text-zinc-400 max-w-md mx-auto">
-                  Online applications open when Sensei enables the upcoming belt grading session. If you already took an exam, switch to Result Check to view your grade or download your certificate.
+                  Online applications open when Sensei enables the upcoming belt grading session. If results are published, switch to Result Check to view your grade and certificate.
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-3">
@@ -856,260 +1341,428 @@ export default function BeltExamPortal({
               </div>
             </div>
           ) : (
-            /* ACTIVE EXAM REGISTRATION FORM */
-            <form
-              onSubmit={handleRegisterSubmit}
-              className="bg-slate-950 border border-zinc-800 rounded-2xl p-6 sm:p-8 space-y-6 shadow-2xl"
-            >
-              {/* Event Header Summary */}
-              <div className="pb-5 border-b border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <p className="text-xs font-mono text-emerald-400 uppercase tracking-wider">
-                    Registration Open · Instant Badge ID
-                  </p>
-                  <h2 className="font-title text-xl sm:text-2xl font-black text-white uppercase">
-                    {selectedEvent.title}
-                  </h2>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Calendar className="w-3.5 h-3.5 text-amber-400" />
-                      {selectedEvent.examDate}
+            /* ACTIVE EXAM REGISTRATION FORM WITH 2 BILINGUAL TABS */
+            <div className="space-y-4">
+              {/* Two Registration Student Tabs */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-1.5 bg-slate-950 border border-zinc-800 rounded-2xl">
+                <button
+                  type="button"
+                  onClick={() => handleSwitchRegTab('existing')}
+                  className={`py-3 px-4 rounded-xl text-left transition-colors cursor-pointer flex items-center gap-3 ${
+                    regTab === 'existing'
+                      ? 'bg-[#9B1B20] text-white'
+                      : 'bg-black/40 text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  <UserCheck className="w-5 h-5 shrink-0" />
+                  <div className="min-w-0">
+                    <span className="font-heading font-black text-xs uppercase tracking-wider block">
+                      Existing Club Students
                     </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <MapPin className="w-3.5 h-3.5 text-amber-400" />
-                      {selectedEvent.venueDetails}
+                    <span className="text-[11px] opacity-90 block truncate">
+                      जुन्या विद्यार्थ्यांसाठी (क्लब आयडी असलेले)
                     </span>
                   </div>
-                  {selectedEvent.notes && (
-                    <p className="text-xs text-zinc-400 pt-1">{selectedEvent.notes}</p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSwitchRegTab('new')}
+                  className={`py-3 px-4 rounded-xl text-left transition-colors cursor-pointer flex items-center gap-3 ${
+                    regTab === 'new'
+                      ? 'bg-[#9B1B20] text-white'
+                      : 'bg-black/40 text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  <UserPlus className="w-5 h-5 shrink-0" />
+                  <div className="min-w-0">
+                    <span className="font-heading font-black text-xs uppercase tracking-wider block">
+                      New Students
+                    </span>
+                    <span className="text-[11px] opacity-90 block truncate">
+                      नवीन विद्यार्थ्यांसाठी
+                    </span>
+                  </div>
+                </button>
+              </div>
+
+              {/* TAB 1 PROFILE FINDER (EXISTING CLUB STUDENTS) */}
+              {regTab === 'existing' && (
+                <form
+                  onSubmit={handleFindExistingStudent}
+                  className="bg-slate-950 border border-amber-500/35 rounded-2xl p-5 sm:p-6 space-y-4"
+                >
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="existing-club-lookup"
+                      className="text-xs font-heading font-black uppercase tracking-wider text-amber-300 block"
+                    >
+                      Find Your Saved Club Profile · तुमची क्लब माहिती शोधा
+                    </label>
+                    <p className="text-xs text-zinc-400">
+                      Enter your <strong className="text-zinc-200">LKCP Roll ID</strong> (e.g. <span className="font-mono">LKCP-2026-101</span>) or <strong className="text-zinc-200">10-digit Mobile Number</strong> to auto-fill student name, branch, and next target belt.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <div className="relative flex-grow">
+                      <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        id="existing-club-lookup"
+                        type="text"
+                        value={existingQueryInput}
+                        onChange={(e) => setExistingQueryInput(e.target.value)}
+                        placeholder="LKCP-2026-101 or 9049688172"
+                        className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl pl-10 pr-4 py-3 text-sm font-mono text-white placeholder:text-zinc-600 focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={existingLookupLoading || !existingQueryInput.trim()}
+                      className="min-h-[44px] py-3 px-5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 rounded-xl text-xs font-heading font-black uppercase tracking-wider inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                    >
+                      {existingLookupLoading ? (
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Search className="w-4 h-4" />
+                      )}
+                      <span>{existingLookupLoading ? 'Searching...' : 'Find Profile'}</span>
+                    </button>
+                  </div>
+
+                  {existingMatches.length > 0 && (
+                    <div className="space-y-2 pt-1">
+                      <p className="text-[11px] font-mono uppercase tracking-wider text-emerald-400">
+                        Saved Profile Found ({existingMatches.length}) — Tap to Auto-Fill
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {existingMatches.map((m) => {
+                          const isApplied = appliedProfileKey === m.key;
+                          return (
+                            <div
+                              key={m.key}
+                              className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 ${
+                                isApplied
+                                  ? 'bg-emerald-500/10 border-emerald-500/45'
+                                  : 'bg-black border-zinc-800'
+                              }`}
+                            >
+                              <div className="min-w-0 space-y-0.5 text-left">
+                                <p className="text-xs font-heading font-black text-white uppercase truncate">
+                                  {m.studentName}
+                                </p>
+                                <p className="text-[11px] text-zinc-400 truncate">
+                                  {m.studentId ? <span className="font-mono text-amber-300">{m.studentId} · </span> : null}
+                                  {m.currentBelt} → <strong className="text-amber-300">{getNextBeltName(m.currentBelt)}</strong>
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => applyCombinedMatch(m)}
+                                className={`px-3 py-1.5 rounded-lg text-[11px] font-heading font-black uppercase shrink-0 cursor-pointer ${
+                                  isApplied
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                                }`}
+                              >
+                                {isApplied ? 'Loaded ✓' : 'Auto-Fill'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {existingSearched && !existingLookupLoading && existingMatches.length === 0 && (
+                    <div className="p-3.5 rounded-xl bg-black border border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                      <span className="text-zinc-300">
+                        No saved record matched <strong>{existingQueryInput}</strong>. Register directly under the <strong>New Students</strong> tab!
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleSwitchRegTab('new')}
+                        className="px-3.5 py-2 bg-[#9B1B20] hover:bg-red-600 text-white rounded-lg font-heading font-bold uppercase text-[11px] shrink-0 cursor-pointer"
+                      >
+                        Switch to New Students
+                      </button>
+                    </div>
+                  )}
+                </form>
+              )}
+
+              {/* REGISTRATION FORM */}
+              <form
+                onSubmit={handleRegisterSubmit}
+                className="bg-slate-950 border border-zinc-800 rounded-2xl p-6 sm:p-8 space-y-6 shadow-2xl"
+              >
+                {/* Event Header Summary */}
+                <div className="pb-5 border-b border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <p className="text-xs font-mono text-emerald-400 uppercase tracking-wider">
+                      {regTab === 'existing'
+                        ? 'Existing Club Student Registration · क्लब विद्यार्थी नोंदणी'
+                        : 'New Student Registration · नवीन विद्यार्थी नोंदणी'}
+                    </p>
+                    <h2 className="font-title text-xl sm:text-2xl font-black text-white uppercase">
+                      {selectedEvent.title}
+                    </h2>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Calendar className="w-3.5 h-3.5 text-amber-400" />
+                        {selectedEvent.examDate}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-amber-400" />
+                        {selectedEvent.venueDetails}
+                      </span>
+                    </div>
+                    {selectedEvent.notes && (
+                      <p className="text-xs text-zinc-400 pt-1">{selectedEvent.notes}</p>
+                    )}
+                  </div>
+
+                  {openEvents.length > 1 && (
+                    <div className="shrink-0">
+                      <label className="text-[11px] font-mono text-zinc-400 block mb-1">
+                        Exam Session
+                      </label>
+                      <select
+                        value={selectedEvent.id}
+                        onChange={(e) => setSelectedEventId(e.target.value)}
+                        className="bg-black border border-zinc-700 text-xs text-white px-3 py-2 rounded-lg"
+                      >
+                        {openEvents.map((ev) => (
+                          <option key={ev.id} value={ev.id}>
+                            {ev.title} ({ev.examDate})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   )}
                 </div>
 
-                {openEvents.length > 1 && (
-                  <div className="shrink-0">
-                    <label className="text-[11px] font-mono text-zinc-400 block mb-1">
-                      Exam Session
+                {linkedStudentId && (
+                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs text-amber-200 flex items-center justify-between gap-2">
+                    <span>
+                      Linked Permanent Club ID: <strong className="font-mono text-amber-300">{linkedStudentId}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLinkedStudentId('');
+                        setAppliedProfileKey('');
+                      }}
+                      className="text-[11px] font-mono text-zinc-400 hover:text-white cursor-pointer"
+                    >
+                      Unlink
+                    </button>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-xs font-heading font-bold uppercase tracking-wider text-zinc-300 block mb-1.5">
+                      Student Full Name / विद्यार्थ्याचे नाव *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={120}
+                      value={studentName}
+                      onChange={(e) => setStudentName(e.target.value)}
+                      placeholder="e.g. Aarav Rajesh Kulkarni"
+                      className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl px-4 py-3 text-sm text-white placeholder:text-zinc-600 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-heading font-bold uppercase tracking-wider text-zinc-300 block mb-1.5">
+                      Parent / Guardian Name / पालकांचे नाव *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={120}
+                      value={parentName}
+                      onChange={(e) => setParentName(e.target.value)}
+                      placeholder="e.g. Rajesh Kulkarni"
+                      className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl px-4 py-3 text-sm text-white placeholder:text-zinc-600 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-heading font-bold uppercase tracking-wider text-zinc-300 block mb-1.5">
+                      WhatsApp / Mobile Number *
+                    </label>
+                    <input
+                      type="tel"
+                      required
+                      maxLength={24}
+                      value={parentPhone}
+                      onChange={(e) => setParentPhone(e.target.value)}
+                      placeholder="e.g. 9049688172"
+                      className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl px-4 py-3 text-sm font-mono text-white placeholder:text-zinc-600 focus:outline-none"
+                    />
+                    {regTab === 'new' && lookupStudentLoading && (
+                      <p className="text-[11px] font-mono text-zinc-400 mt-1.5 flex items-center gap-1.5">
+                        <RefreshCw className="w-3 h-3 animate-spin text-amber-400" />
+                        <span>Checking saved exam student history...</span>
+                      </p>
+                    )}
+                  </div>
+
+                  {regTab === 'new' && matchedStudents.length > 0 && (
+                    <div className="sm:col-span-2 p-4 rounded-xl bg-amber-500/10 border border-amber-500/35 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-heading font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                          <span>Previous Belt Exam Record Found — Auto-Suggest Ready</span>
+                        </p>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {matchedStudents.map((stu) => {
+                          const suggestedNext = getNextBeltName(stu.currentBelt);
+                          const isApplied = appliedProfileKey === stu.id;
+                          return (
+                            <div
+                              key={stu.id}
+                              className="p-3 rounded-xl bg-black/80 border border-zinc-800 flex items-center justify-between gap-3"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <p className="text-xs font-heading font-black text-white uppercase truncate">
+                                  {stu.studentName}
+                                </p>
+                                <p className="text-[11px] text-zinc-400">
+                                  Current: <strong className="text-zinc-200">{stu.currentBelt}</strong> → Next:{' '}
+                                  <strong className="text-amber-400">{suggestedNext}</strong>
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleApplySavedStudent(stu)}
+                                className={`px-3 py-1.5 rounded-lg text-[11px] font-heading font-black uppercase shrink-0 cursor-pointer transition-colors ${
+                                  isApplied
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                                }`}
+                              >
+                                {isApplied ? 'Applied ✓' : 'Auto-Fill'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="text-xs font-heading font-bold uppercase tracking-wider text-zinc-300 block mb-1.5">
+                      School Name <span className="text-zinc-500 font-normal normal-case">(Optional)</span>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={160}
+                      value={schoolName}
+                      onChange={(e) => setSchoolName(e.target.value)}
+                      placeholder="e.g. Student School Name"
+                      className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl px-4 py-3 text-sm text-white placeholder:text-zinc-600 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-heading font-bold uppercase tracking-wider text-zinc-300 block mb-1.5">
+                      Training Branch / शाखा *
                     </label>
                     <select
-                      value={selectedEvent.id}
-                      onChange={(e) => setSelectedEventId(e.target.value)}
-                      className="bg-black border border-zinc-700 text-xs text-white px-3 py-2 rounded-lg"
+                      value={branch}
+                      onChange={(e) => setBranch(e.target.value)}
+                      className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl px-4 py-3 text-sm text-white focus:outline-none"
                     >
-                      {openEvents.map((ev) => (
-                        <option key={ev.id} value={ev.id}>
-                          {ev.title} ({ev.examDate})
+                      {DOJO_BRANCHES.map((b) => (
+                        <option key={b.id} value={b.name}>
+                          {b.name}
+                        </option>
+                      ))}
+                      <option value="New Student / Direct Candidate">New Student / Direct Candidate</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-heading font-bold uppercase tracking-wider text-zinc-300 block mb-1.5">
+                      Exam Fee Status
+                    </label>
+                    <select
+                      value={feesStatus}
+                      onChange={(e) => setFeesStatus(e.target.value as 'Pay at Dojo' | 'Paid')}
+                      className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl px-4 py-3 text-sm text-white focus:outline-none"
+                    >
+                      <option value="Pay at Dojo">Pay at Dojo on Exam Day</option>
+                      <option value="Paid">Already Paid to Sensei</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-heading font-bold uppercase tracking-wider text-zinc-300 block mb-1.5">
+                      Current Belt / सध्याचा बेल्ट *
+                    </label>
+                    <select
+                      value={currentBelt}
+                      onChange={(e) => handleCurrentBeltChange(e.target.value)}
+                      className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl px-4 py-3 text-sm text-white focus:outline-none"
+                    >
+                      {BELT_LEVELS.map((b) => (
+                        <option key={b.name} value={b.name}>
+                          {b.name}
                         </option>
                       ))}
                     </select>
                   </div>
-                )}
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="text-xs font-heading font-bold uppercase tracking-wider text-zinc-300 block mb-1.5">
-                    Student Full Name *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={120}
-                    value={studentName}
-                    onChange={(e) => setStudentName(e.target.value)}
-                    placeholder="e.g. Aarav Rajesh Kulkarni"
-                    className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl px-4 py-3 text-sm text-white placeholder:text-zinc-600 focus:outline-none"
-                  />
+                  <div>
+                    <label className="text-xs font-heading font-bold uppercase tracking-wider text-zinc-300 block mb-1.5">
+                      Target Belt / परीक्षेचा बेल्ट *
+                    </label>
+                    <select
+                      value={targetBelt}
+                      onChange={(e) => setTargetBelt(e.target.value)}
+                      className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl px-4 py-3 text-sm text-amber-400 font-semibold focus:outline-none"
+                    >
+                      {BELT_LEVELS.map((b) => (
+                        <option key={b.name} value={b.name}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
-                <div>
-                  <label className="text-xs font-heading font-bold uppercase tracking-wider text-zinc-300 block mb-1.5">
-                    Parent / Guardian Name *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={120}
-                    value={parentName}
-                    onChange={(e) => setParentName(e.target.value)}
-                    placeholder="e.g. Rajesh Kulkarni"
-                    className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl px-4 py-3 text-sm text-white placeholder:text-zinc-600 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-xs font-heading font-bold uppercase tracking-wider text-zinc-300 block mb-1.5">
-                    WhatsApp / Mobile Number *
-                  </label>
-                  <input
-                    type="tel"
-                    required
-                    maxLength={24}
-                    value={parentPhone}
-                    onChange={(e) => setParentPhone(e.target.value)}
-                    placeholder="e.g. 9049688172"
-                    className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl px-4 py-3 text-sm font-mono text-white placeholder:text-zinc-600 focus:outline-none"
-                  />
-                  {lookupStudentLoading && (
-                    <p className="text-[11px] font-mono text-zinc-400 mt-1.5 flex items-center gap-1.5">
-                      <RefreshCw className="w-3 h-3 animate-spin text-amber-400" />
-                      <span>Checking returning student belt record...</span>
-                    </p>
-                  )}
-                </div>
-
-                {matchedStudents.length > 0 && (
-                  <div className="sm:col-span-2 p-4 rounded-xl bg-amber-500/10 border border-amber-500/35 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-heading font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-                        <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                        <span>Saved Dojo Belt Record Found — Auto-Suggest Ready</span>
-                      </p>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      {matchedStudents.map((stu) => {
-                        const suggestedNext = getNextBeltName(stu.currentBelt);
-                        const isApplied = appliedStudentId === stu.id;
-                        return (
-                          <div
-                            key={stu.id}
-                            className="p-3 rounded-xl bg-black/80 border border-zinc-800 flex items-center justify-between gap-3"
-                          >
-                            <div className="min-w-0 space-y-0.5">
-                              <p className="text-xs font-heading font-black text-white uppercase truncate">
-                                {stu.studentName}
-                              </p>
-                              <p className="text-[11px] text-zinc-400">
-                                Current: <strong className="text-zinc-200">{stu.currentBelt}</strong> → Next:{' '}
-                                <strong className="text-amber-400">{suggestedNext}</strong>
-                              </p>
-                              {stu.schoolName && (
-                                <p className="text-[10px] text-zinc-500 truncate">{stu.schoolName}</p>
-                              )}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleApplySavedStudent(stu)}
-                              className={`px-3 py-1.5 rounded-lg text-[11px] font-heading font-black uppercase shrink-0 cursor-pointer transition-colors ${
-                                isApplied
-                                  ? 'bg-emerald-600 text-white'
-                                  : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
-                              }`}
-                            >
-                              {isApplied ? 'Applied ✓' : 'Auto-Fill'}
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
+                {formError && (
+                  <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-400">
+                    {formError}
                   </div>
                 )}
 
-                <div>
-                  <label className="text-xs font-heading font-bold uppercase tracking-wider text-zinc-300 block mb-1.5">
-                    School Name <span className="text-zinc-500 font-normal normal-case">(Optional, printed on certificate)</span>
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={160}
-                    value={schoolName}
-                    onChange={(e) => setSchoolName(e.target.value)}
-                    placeholder="e.g. Vasundhara / Aryan School"
-                    className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl px-4 py-3 text-sm text-white placeholder:text-zinc-600 focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-xs font-heading font-bold uppercase tracking-wider text-zinc-300 block mb-1.5">
-                    Training Branch *
-                  </label>
-                  <select
-                    value={branch}
-                    onChange={(e) => setBranch(e.target.value)}
-                    className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl px-4 py-3 text-sm text-white focus:outline-none"
-                  >
-                    {DOJO_BRANCHES.map((b) => (
-                      <option key={b.id} value={b.name}>
-                        {b.name}
-                      </option>
-                    ))}
-                    <option value="School / External Candidate">School / External Candidate</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="text-xs font-heading font-bold uppercase tracking-wider text-zinc-300 block mb-1.5">
-                    Exam Fee Status
-                  </label>
-                  <select
-                    value={feesStatus}
-                    onChange={(e) => setFeesStatus(e.target.value as 'Pay at Dojo' | 'Paid')}
-                    className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl px-4 py-3 text-sm text-white focus:outline-none"
-                  >
-                    <option value="Pay at Dojo">Pay at Dojo on Exam Day</option>
-                    <option value="Paid">Already Paid to Sensei</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="text-xs font-heading font-bold uppercase tracking-wider text-zinc-300 block mb-1.5">
-                    Current Belt *
-                  </label>
-                  <select
-                    value={currentBelt}
-                    onChange={(e) => handleCurrentBeltChange(e.target.value)}
-                    className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl px-4 py-3 text-sm text-white focus:outline-none"
-                  >
-                    {BELT_LEVELS.map((b) => (
-                      <option key={b.name} value={b.name}>
-                        {b.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="text-xs font-heading font-bold uppercase tracking-wider text-zinc-300 block mb-1.5">
-                    Target Belt (Exam For) *
-                  </label>
-                  <select
-                    value={targetBelt}
-                    onChange={(e) => setTargetBelt(e.target.value)}
-                    className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl px-4 py-3 text-sm text-amber-400 font-semibold focus:outline-none"
-                  >
-                    {BELT_LEVELS.map((b) => (
-                      <option key={b.name} value={b.name}>
-                        {b.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {formError && (
-                <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-400">
-                  {formError}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={submitting}
-                className="w-full py-4 px-6 bg-[#9B1B20] hover:bg-red-600 disabled:opacity-50 text-white font-heading font-black text-xs uppercase tracking-[0.2em] rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer"
-              >
-                {submitting ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>Generating Temporary Exam ID...</span>
-                  </>
-                ) : (
-                  <>
-                    <ClipboardCheck className="w-4 h-4" />
-                    <span>Submit Registration &amp; Get Exam ID</span>
-                  </>
-                )}
-              </button>
-            </form>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full py-4 px-6 bg-[#9B1B20] hover:bg-red-600 disabled:opacity-50 text-white font-heading font-black text-xs uppercase tracking-[0.2em] rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {submitting ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>Generating Official Admit Card...</span>
+                    </>
+                  ) : (
+                    <>
+                      <ClipboardCheck className="w-4 h-4" />
+                      <span>Submit &amp; Get LKCP Admit Card</span>
+                    </>
+                  )}
+                </button>
+              </form>
+            </div>
           )}
         </div>
       )}
@@ -1136,8 +1789,11 @@ export default function BeltExamPortal({
                 <h2 className="font-title text-2xl sm:text-3xl font-black text-white uppercase">
                   Belt Exam Results Are Not Published Yet
                 </h2>
+                <p className="text-xs sm:text-sm text-amber-300/90 font-medium">
+                  निकाल अद्याप जाहीर झालेला नाही · निकाल जाहीर झाल्यावर येथे पहाता येईल
+                </p>
                 <p className="text-sm text-zinc-400 max-w-md mx-auto leading-relaxed">
-                  Result lookup and digital Pass Certificates stay locked until Sensei publishes official results on Result Day. Keep your temporary Exam ID (such as <span className="font-mono text-zinc-200">EX-001</span>) ready.
+                  Result lookup and digital Pass Certificates stay locked until Sensei publishes official results on Result Day. Keep your Exam ID (<span className="font-mono text-zinc-200">LKCP-EX-001</span>), Club Roll ID, or registered Mobile Number ready.
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
@@ -1162,7 +1818,7 @@ export default function BeltExamPortal({
             <>
               <form
                 onSubmit={handleLookupSubmit}
-                className="bg-slate-950 border border-zinc-800 rounded-2xl p-6 sm:p-8 space-y-4 shadow-2xl"
+                className="bg-slate-950 border border-zinc-800 rounded-2xl p-6 sm:p-8 space-y-4 shadow-2xl no-print"
               >
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1170,15 +1826,15 @@ export default function BeltExamPortal({
                       htmlFor="temp-exam-id-lookup"
                       className="text-xs font-heading font-black uppercase tracking-wider text-amber-400 block"
                     >
-                      Enter Your Temporary Exam ID or Badge Number
+                      Check Result &amp; Certificate · निकाल व सर्टिफिकेट पहा
                     </label>
                     <span className="text-[11px] font-mono text-emerald-400 flex items-center gap-1">
                       <UserCheck className="w-3.5 h-3.5" />
-                      <span>One-Time Result Check Enabled</span>
+                      <span>Up to {MAX_EXAM_RESULT_CHECKS} Checks Per Student</span>
                     </span>
                   </div>
                   <p className="text-xs text-zinc-400">
-                    Type your Exam ID (for example <span className="font-mono text-zinc-200">EX-015</span> or just <span className="font-mono text-zinc-200">15</span>). For security and fast Result Day traffic, each badge ID can be opened <strong>once</strong> — download or print your Pass PDF right after viewing.
+                    Works for both Existing Club &amp; New Students. Enter your <span className="font-mono text-zinc-200">LKCP-EX-001</span> ID, Club Roll ID (<span className="font-mono text-zinc-200">LKCP-2026-101</span>), or <strong className="text-zinc-200">10-digit Mobile Number</strong>.
                   </p>
                 </div>
 
@@ -1191,11 +1847,11 @@ export default function BeltExamPortal({
                       required
                       value={lookupInput}
                       onChange={(e) => setLookupInput(e.target.value.toUpperCase())}
-                      placeholder="EX-001 or 15"
+                      placeholder="LKCP-EX-001, LKCP-2026-101, or Mobile #"
                       autoCapitalize="characters"
                       autoCorrect="off"
                       spellCheck={false}
-                      className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl pl-10 pr-4 py-3.5 text-sm font-mono tabular-nums tracking-widest text-white uppercase placeholder:text-zinc-600 focus:outline-none"
+                      className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl pl-10 pr-4 py-3.5 text-sm font-mono tabular-nums tracking-wider text-white uppercase placeholder:text-zinc-600 focus:outline-none"
                     />
                   </div>
                   <button
@@ -1252,7 +1908,7 @@ export default function BeltExamPortal({
                           type="button"
                           onClick={async () => {
                             setActiveCandidateIndex(idx);
-                            await applyOneTimeResultViewCheck(cand, eventById);
+                            await applyResultViewCheck(cand, eventById);
                           }}
                           className={`px-3 py-1.5 rounded-lg text-xs font-mono cursor-pointer border ${
                             idx === activeCandidateIndex
@@ -1260,32 +1916,32 @@ export default function BeltExamPortal({
                               : 'bg-black text-zinc-400 border-zinc-800 hover:text-white'
                           }`}
                         >
-                          {cand.examTitle || cand.examDate || cand.eventId}
+                          {cand.studentName} · {cand.examId}
                         </button>
                       ))}
                     </div>
                   )}
 
-                  {isOneTimeViewBlocked ? (
+                  {isResultViewBlocked ? (
                     <div className="p-6 sm:p-8 rounded-xl bg-black border border-amber-500/35 text-center space-y-4">
                       <div className="w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center mx-auto">
                         <Lock className="w-6 h-6 text-amber-400" />
                       </div>
                       <div className="space-y-1.5">
                         <p className="text-xs font-mono uppercase tracking-widest text-amber-400">
-                          {activeCandidate.examId} · One-Time Check Limit Reached
+                          {activeCandidate.examId} · {MAX_EXAM_RESULT_CHECKS} / {MAX_EXAM_RESULT_CHECKS} Checks Limit Reached
                         </p>
                         <h3 className="font-title text-xl sm:text-2xl font-black text-white uppercase">
-                          This Result Was Already Viewed Once
+                          Result Check Limit Reached
                         </h3>
                         <p className="text-xs text-zinc-400 max-w-md mx-auto leading-relaxed">
-                          Each parent gets a single official online check for{' '}
-                          <strong className="text-zinc-200">{activeCandidate.studentName}</strong> ({activeCandidate.examId}). If you missed downloading your PDF certificate, ask Sensei to re-open your view lock.
+                          All {MAX_EXAM_RESULT_CHECKS} online result checks have been used for{' '}
+                          <strong className="text-zinc-200">{activeCandidate.studentName}</strong> ({activeCandidate.examId}). Need another PDF download? Message Sensei to re-open your view counter.
                         </p>
                       </div>
                       <a
                         href={`https://wa.me/${CANONICAL_PRIMARY_PHONE.replace(/\D/g, '')}?text=${encodeURIComponent(
-                          `Hello Sensei, kindly re-open the 1-time Belt Exam result check for ${activeCandidate.studentName} (Exam ID: ${activeCandidate.examId}).`
+                          `Hello Sensei, kindly reset the 5-check result counter for ${activeCandidate.studentName} (Exam ID: ${activeCandidate.examId}).`
                         )}`}
                         target="_blank"
                         rel="noreferrer"
@@ -1301,6 +1957,12 @@ export default function BeltExamPortal({
                         <div className="space-y-1">
                           <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-zinc-400 tabular-nums">
                             <span className="text-amber-400 font-bold">{activeCandidate.examId}</span>
+                            {activeCandidate.studentId && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-zinc-300">{activeCandidate.studentId}</span>
+                              </>
+                            )}
                             <span aria-hidden="true">·</span>
                             <span>Badge #{String(activeCandidate.badgeNumber).padStart(3, '0')}</span>
                             <span aria-hidden="true">·</span>
@@ -1319,15 +1981,15 @@ export default function BeltExamPortal({
                           </p>
                         </div>
 
-                        {/* Status Indicator (clean text indicator — Pass or Calm Care) */}
-                        <div className="shrink-0">
+                        {/* Status & Remaining Checks */}
+                        <div className="shrink-0 space-y-1 sm:text-right">
                           {!isResultPublished || !isGraded ? (
                             <span className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-xs font-heading font-bold uppercase text-zinc-300">
                               <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
                               <span>{!isResultPublished ? 'Results Not Published Yet' : 'Evaluation Pending'}</span>
                             </span>
                           ) : activeCandidate.status === 'passed' && !unsealedIds[activeCandidate.id] ? (
-                            <span className="text-xs font-mono uppercase tracking-wider text-amber-400">
+                            <span className="text-xs font-mono uppercase tracking-wider text-amber-400 block">
                               Official Envelope Ready
                             </span>
                           ) : activeCandidate.status === 'passed' ? (
@@ -1336,8 +1998,14 @@ export default function BeltExamPortal({
                               <span>Promoted · Grade {activeCandidate.grade}</span>
                             </span>
                           ) : (
-                            <span className="text-xs font-mono uppercase tracking-wider text-zinc-300">
+                            <span className="text-xs font-mono uppercase tracking-wider text-zinc-300 block">
                               Coach Evaluation Summary
+                            </span>
+                          )}
+
+                          {isResultPublished && isGraded && (
+                            <span className="text-[11px] font-mono tabular-nums text-zinc-400 block">
+                              Check {Math.max(1, checksUsed)} of {MAX_EXAM_RESULT_CHECKS} · {checksRemaining} left
                             </span>
                           )}
                         </div>
@@ -1350,12 +2018,12 @@ export default function BeltExamPortal({
                             {!isResultPublished ? 'Results Not Published Yet' : 'Registration Active'}
                           </p>
                           <p className="text-xs text-zinc-400 leading-relaxed">
-                            Your temporary badge ID (<strong className="font-mono text-amber-400">{activeCandidate.examId}</strong>) is confirmed for{' '}
+                            Your Exam ID (<strong className="font-mono text-amber-400">{activeCandidate.examId}</strong>) is confirmed for{' '}
                             <strong className="text-zinc-200">{activeCandidate.examTitle || 'the Belt Exam'}</strong>. Official grades and passing PDF certificates will unlock right here once Sensei publishes results for this exam.
                           </p>
                         </div>
                       ) : activeCandidate.status === 'failed' ? (
-                        /* CALM CARE CARD FOR NEEDS RETRY (NO CONFETTI / SUPPORTIVE GUIDANCE) */
+                        /* CALM CARE CARD FOR NEEDS RETRY */
                         <div className="space-y-5">
                           <div className="p-6 sm:p-7 rounded-2xl bg-black border border-zinc-800 space-y-5">
                             <div className="flex items-start gap-3.5">
@@ -1431,7 +2099,7 @@ export default function BeltExamPortal({
                           </div>
                         </div>
                       ) : !unsealedIds[activeCandidate.id] ? (
-                        /* CEREMONIAL WAX-SEAL ENVELOPE REVEAL (PASSED RESULTS ONLY · 0 EXTRA READS) */
+                        /* CEREMONIAL WAX-SEAL ENVELOPE REVEAL */
                         <div className="p-6 sm:p-10 rounded-2xl bg-black border border-amber-500/40 text-center space-y-6">
                           <div className="space-y-2">
                             <p className="text-xs font-mono uppercase tracking-[0.2em] text-amber-400">
@@ -1441,11 +2109,10 @@ export default function BeltExamPortal({
                               Tap the Dojo Seal to Open Your Result
                             </h3>
                             <p className="text-xs text-zinc-400 max-w-md mx-auto leading-relaxed">
-                              Your one-time check is safely unlocked on screen. Open the ceremonial crest below to reveal {activeCandidate.studentName}&apos;s official grade, Pass PDF certificate, and shareable Status Poster.
+                              Check {Math.max(1, checksUsed)} of {MAX_EXAM_RESULT_CHECKS} active now. Open the ceremonial crest below to reveal {activeCandidate.studentName}&apos;s official grade, Pass PDF certificate, and shareable Status Poster.
                             </p>
                           </div>
 
-                          {/* Tactile Crimson & Gold Wax Seal Medallion Button */}
                           <div className="flex justify-center py-2">
                             <button
                               type="button"
@@ -1493,7 +2160,7 @@ export default function BeltExamPortal({
                           <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-center gap-2.5">
                             <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
                             <span>
-                              One-time result active now — download your Pass Certificate PDF and WhatsApp Status Poster before closing this screen.
+                              View {Math.max(1, checksUsed)} of {MAX_EXAM_RESULT_CHECKS} used ({checksRemaining} check{checksRemaining === 1 ? '' : 's'} left) — download your Pass Certificate PDF and WhatsApp Status Poster now.
                             </span>
                           </div>
 
@@ -1542,7 +2209,6 @@ export default function BeltExamPortal({
                             </div>
                           )}
 
-                          {/* STRICT PASS-ONLY CERTIFICATE PDF + LUXURY 9:16 WHATSAPP STATUS POSTER */}
                           {canDownloadCertificate && (
                             <div className="pt-2 flex flex-wrap items-center gap-3">
                               <button
@@ -1578,7 +2244,7 @@ export default function BeltExamPortal({
         </div>
       )}
 
-      {/* PASS-ONLY DIGITAL CERTIFICATE MODAL + HIDDEN/PRINTABLE SHEET */}
+      {/* PASS-ONLY DIGITAL CERTIFICATE MODAL */}
       {showCertModal && activeCandidate && canDownloadCertificate && (
         <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm overflow-y-auto p-4 flex items-center justify-center">
           <div className="bg-slate-950 border border-zinc-800 rounded-2xl max-w-4xl w-full p-5 sm:p-6 space-y-5 shadow-2xl my-6">
@@ -1619,7 +2285,6 @@ export default function BeltExamPortal({
               </div>
             </div>
 
-            {/* Printable Landscape Certificate Surface */}
             <div
               id="exam-pass-certificate-sheet"
               className="bg-amber-50 text-zinc-950 p-6 sm:p-10 rounded-xl border-8 border-amber-700 text-center space-y-5 relative overflow-hidden font-serif"
@@ -1690,7 +2355,8 @@ export default function BeltExamPortal({
           </div>
         </div>
       )}
-      {/* PASS-ONLY 9:16 DARK & GOLD LUXURY DOJO CREST STATUS POSTER MODAL */}
+
+      {/* PASS-ONLY 9:16 WHATSAPP STATUS POSTER MODAL */}
       {showPosterModal && activeCandidate && canDownloadCertificate && (
         <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm overflow-y-auto p-4 flex items-center justify-center">
           <div className="bg-slate-950 border border-amber-500/35 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl my-4">
@@ -1712,14 +2378,12 @@ export default function BeltExamPortal({
               </button>
             </div>
 
-            {/* 9:16 Live Preview Card Matching Exported 1080x1920 PNG */}
             <div className="aspect-[9/16] max-h-[62vh] mx-auto bg-[#050508] border-2 border-amber-500/70 rounded-xl p-4 sm:p-5 flex flex-col justify-between text-center relative overflow-hidden">
               <div
                 className="inset-2.5 border border-amber-500/30 rounded-lg pointer-events-none absolute"
                 aria-hidden="true"
               />
 
-              {/* Crest & Club Header */}
               <div className="space-y-2 pt-2 relative z-10">
                 <div className="w-16 h-16 rounded-full mx-auto border-2 border-amber-400 overflow-hidden bg-zinc-950 flex items-center justify-center">
                   {!posterLogoFailed ? (
@@ -1744,7 +2408,6 @@ export default function BeltExamPortal({
                 </div>
               </div>
 
-              {/* Promotion Focal Anchor */}
               <div className="space-y-3 relative z-10 px-1">
                 <p className="text-[10px] font-mono uppercase tracking-[0.22em] text-amber-400">
                   Official Belt Promotion
@@ -1774,7 +2437,6 @@ export default function BeltExamPortal({
                 </div>
               </div>
 
-              {/* Examiner & Referral Footer */}
               <div className="space-y-2 pb-1 relative z-10">
                 <div>
                   <p className="text-xs font-semibold text-amber-300">
@@ -1797,7 +2459,6 @@ export default function BeltExamPortal({
               </div>
             )}
 
-            {/* Thumb-Zone Actions (48px+ targets) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
               <button
                 type="button"

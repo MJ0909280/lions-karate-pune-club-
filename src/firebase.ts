@@ -181,7 +181,7 @@ export async function generateSequentialStudentId(): Promise<string> {
 }
 
 /**
- * Generates an atomic, sequential Temporary Exam Badge ID (e.g. EX-001, EX-002)
+ * Generates an atomic, sequential Temporary Exam Badge ID (e.g. LKCP-EX-001, LKCP-EX-002)
  * scoped to a specific exam event using a Firestore transaction counter.
  * Ensures two parents submitting simultaneously never collide.
  */
@@ -205,7 +205,7 @@ export async function generateTemporaryExamId(eventId: string): Promise<{
     return nextSerial;
   });
 
-  const examId = `EX-${String(badgeNumber).padStart(3, '0')}`;
+  const examId = `LKCP-EX-${String(badgeNumber).padStart(3, '0')}`;
   const docId = `${safeEventKey}__${examId}`;
   return { examId, badgeNumber, docId };
 }

@@ -611,11 +611,15 @@ export interface ExamEvent {
   updatedAt: number;
 }
 
+export const MAX_EXAM_RESULT_CHECKS = 5;
+
 export interface ExamCandidate {
-  id: string; // Firestore document ID: <eventKey>__EX-001
-  examId: string; // Temporary badge ID: EX-001
+  id: string; // Firestore document ID: <eventKey>__LKCP-EX-001
+  examId: string; // Temporary badge ID: LKCP-EX-001 (or legacy EX-001)
   badgeNumber: number; // Numeric hand/badge serial: 1, 2, 15...
   eventId: string;
+  studentId?: string; // Optional permanent club Roll ID: LKCP-YYYY-XXX
+  registrationType?: 'existing' | 'new';
   examTitle?: string;
   examDate?: string;
   venueDetails?: string;
@@ -643,6 +647,7 @@ export interface ExamCandidate {
 
 export interface ExamStudentRecord {
   id: string; // stu_<phoneKey>_<nameSlug>
+  studentId?: string; // Optional permanent club Roll ID: LKCP-YYYY-XXX
   phoneKey: string; // normalized last 10 digits
   studentName: string;
   parentName?: string;
@@ -689,26 +694,37 @@ export function isPassingGrade(grade?: string | null): boolean {
 
 export function formatBadgeExamId(badgeNumber: number): string {
   const safeNum = Math.max(1, Math.floor(badgeNumber));
+  return `LKCP-EX-${String(safeNum).padStart(3, '0')}`;
+}
+
+export function formatLegacyBadgeExamId(badgeNumber: number): string {
+  const safeNum = Math.max(1, Math.floor(badgeNumber));
   return `EX-${String(safeNum).padStart(3, '0')}`;
 }
 
 export function normalizeExamBadgeQuery(rawInput: string): {
   examId: string | null;
+  legacyExamId: string | null;
   badgeNumber: number | null;
 } {
   const cleaned = rawInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (!cleaned) return { examId: null, badgeNumber: null };
+  if (!cleaned) return { examId: null, legacyExamId: null, badgeNumber: null };
 
-  const digitsOnly = cleaned.replace(/^EX/, '').replace(/\D/g, '');
-  if (!digitsOnly) return { examId: null, badgeNumber: null };
+  // Match LKCP-EX-001, EX-001, or pure numeric serial 1..99999 (does NOT steal 10-digit phones or LKCP-2026-101 Roll IDs)
+  const badgeMatch = cleaned.match(/^(?:(?:LKCP)?EX(\d{1,5})|(\d{1,5}))$/);
+  if (!badgeMatch) return { examId: null, legacyExamId: null, badgeNumber: null };
+
+  const digitsOnly = badgeMatch[1] || badgeMatch[2];
+  if (!digitsOnly) return { examId: null, legacyExamId: null, badgeNumber: null };
 
   const parsed = parseInt(digitsOnly, 10);
   if (isNaN(parsed) || parsed < 1 || parsed > 99999) {
-    return { examId: null, badgeNumber: null };
+    return { examId: null, legacyExamId: null, badgeNumber: null };
   }
 
   return {
     examId: formatBadgeExamId(parsed),
+    legacyExamId: formatLegacyBadgeExamId(parsed),
     badgeNumber: parsed
   };
 }

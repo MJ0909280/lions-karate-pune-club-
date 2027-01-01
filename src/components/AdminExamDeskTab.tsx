@@ -14,6 +14,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import {
+  Admission,
   BELT_LEVELS,
   DOJO_BRANCHES,
   ExamCandidate,
@@ -22,7 +23,9 @@ import {
   ExamEvent,
   ExamStudentRecord,
   GradeValue,
+  MAX_EXAM_RESULT_CHECKS,
   buildExamStudentDocId,
+  findBeltIndex,
   getNextBeltName,
   isPassingGrade,
   normalizeExamBadgeQuery,
@@ -91,6 +94,7 @@ export default function AdminExamDeskTab() {
   const [savingId, setSavingId] = useState<string | null>(null);
   const [bulkPublishing, setBulkPublishing] = useState(false);
   const [syncingBelts, setSyncingBelts] = useState(false);
+  const [importingAdmissions, setImportingAdmissions] = useState(false);
   const [remarkDrafts, setRemarkDrafts] = useState<Record<string, string>>({});
 
   // Persistent Student Belt Records state
@@ -343,6 +347,7 @@ export default function AdminExamDeskTab() {
         | 'isPublished'
         | 'feesStatus'
         | 'resultViewLocked'
+        | 'resultViewedCount'
       >
     >,
     successText?: string
@@ -478,16 +483,51 @@ export default function AdminExamDeskTab() {
     setSyncingBelts(true);
     try {
       const now = Date.now();
-      let updatedCount = 0;
+
+      // Load approved admissions (bounded) so club Roll IDs get permanently promoted too
+      const admSnap = await getDocs(query(collection(db, 'admissions'), limit(250)));
+      const admissionsList: Admission[] = admSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<Admission, 'id'>) }))
+        .filter((a) => a.status !== 'rejected');
+
+      let updatedExamStudents = 0;
+      let updatedAdmissions = 0;
+
       for (const c of passedList) {
         const phoneKey = normalizePhoneKey10(c.parentPhone);
         const docId = buildExamStudentDocId(phoneKey, c.studentName);
         const ref = doc(db, 'exam_students', docId);
         const existingSnap = await getDoc(ref);
+        const targetBelt = c.targetBelt.slice(0, 80);
+        const targetIdx = findBeltIndex(targetBelt);
+
+        // Match club admission by Roll ID first, fallback to 10-digit phone + student name
+        const candRollUpper = (c.studentId || '').trim().toUpperCase();
+        const candNameLower = c.studentName.trim().toLowerCase();
+        const matchedAdm = admissionsList.find((adm) => {
+          if (candRollUpper && (adm.studentId || '').trim().toUpperCase() === candRollUpper) {
+            return true;
+          }
+          const admPhone = normalizePhoneKey10(adm.phone || adm.whatsApp || '');
+          const admName = (adm.fullName || '').trim().toLowerCase();
+          return Boolean(
+            admPhone &&
+              admPhone === phoneKey &&
+              (admName === candNameLower || admName.includes(candNameLower) || candNameLower.includes(admName))
+          );
+        });
+
+        const resolvedStudentId = (c.studentId || matchedAdm?.studentId || '').trim().slice(0, 40);
+
         if (existingSnap.exists()) {
+          const prevData = existingSnap.data() as ExamStudentRecord;
+          const prevIdx = findBeltIndex(prevData.currentBelt);
+          const nextCurrentBelt = targetIdx >= prevIdx ? targetBelt : prevData.currentBelt;
+
           await updateDoc(ref, {
-            currentBelt: c.targetBelt.slice(0, 80),
-            lastTargetBelt: c.targetBelt.slice(0, 80),
+            ...(resolvedStudentId ? { studentId: resolvedStudentId } : {}),
+            currentBelt: nextCurrentBelt,
+            lastTargetBelt: targetBelt,
             lastExamId: c.examId,
             lastEventId: c.eventId,
             lastGrade: c.grade || '',
@@ -496,14 +536,15 @@ export default function AdminExamDeskTab() {
           });
         } else {
           await setDoc(ref, {
+            ...(resolvedStudentId ? { studentId: resolvedStudentId } : {}),
             phoneKey,
             studentName: c.studentName.slice(0, 120),
             parentName: (c.parentName || '').slice(0, 120),
             parentPhone: (c.parentPhone || '').slice(0, 24),
             branch: c.branch.slice(0, 120),
             ...(c.schoolName ? { schoolName: c.schoolName.slice(0, 160) } : {}),
-            currentBelt: c.targetBelt.slice(0, 80),
-            lastTargetBelt: c.targetBelt.slice(0, 80),
+            currentBelt: targetBelt,
+            lastTargetBelt: targetBelt,
             lastExamId: c.examId,
             lastEventId: c.eventId,
             lastGrade: c.grade || '',
@@ -513,11 +554,22 @@ export default function AdminExamDeskTab() {
             updatedAt: now
           });
         }
-        updatedCount++;
+        updatedExamStudents++;
+
+        if (matchedAdm?.id) {
+          const admIdx = findBeltIndex(matchedAdm.beltLevel);
+          if (targetIdx > admIdx) {
+            await updateDoc(doc(db, 'admissions', matchedAdm.id), {
+              beltLevel: targetBelt,
+              updatedAt: now
+            });
+            updatedAdmissions++;
+          }
+        }
       }
 
       flashStatus(
-        `Synced ${updatedCount} promoted belt${updatedCount === 1 ? '' : 's'} into Student Belt Records for next-exam auto-suggest.`
+        `Synced ${updatedExamStudents} student belt record${updatedExamStudents === 1 ? '' : 's'} and promoted ${updatedAdmissions} club admission profile${updatedAdmissions === 1 ? '' : 's'}.`
       );
       if (deskView === 'students') {
         await fetchStudentRecords();
@@ -527,6 +579,79 @@ export default function AdminExamDeskTab() {
       flashError('Could not sync promoted belts right now.');
     } finally {
       setSyncingBelts(false);
+    }
+  };
+
+  const handleImportAdmissionsToExamRecords = async () => {
+    setImportingAdmissions(true);
+    try {
+      const now = Date.now();
+      const [admSnap, stuSnap] = await Promise.all([
+        getDocs(query(collection(db, 'admissions'), where('status', '==', 'approved'), limit(250))),
+        getDocs(query(collection(db, 'exam_students'), limit(250)))
+      ]);
+
+      const existingById = new Map<string, ExamStudentRecord>();
+      stuSnap.docs.forEach((d) => {
+        existingById.set(d.id, { id: d.id, ...(d.data() as Omit<ExamStudentRecord, 'id'>) });
+      });
+
+      let importedCount = 0;
+      let updatedCount = 0;
+
+      for (const d of admSnap.docs) {
+        const adm = d.data() as Omit<Admission, 'id'>;
+        const phoneKey = normalizePhoneKey10(adm.phone || adm.whatsApp || '');
+        const cleanName = (adm.fullName || '').trim().slice(0, 120);
+        if (!cleanName || phoneKey.length < 7) continue;
+
+        const docId = buildExamStudentDocId(phoneKey, cleanName);
+        const existing = existingById.get(docId);
+        const admBelt = (adm.beltLevel || BELT_LEVELS[0].name).slice(0, 80);
+        const admIdx = findBeltIndex(admBelt);
+        const rollId = (adm.studentId || '').trim().slice(0, 40);
+
+        if (existing) {
+          const existingIdx = findBeltIndex(existing.currentBelt);
+          const bestBelt = admIdx > existingIdx ? admBelt : existing.currentBelt;
+          const needsRollUpdate = Boolean(rollId && rollId !== existing.studentId);
+          const needsBeltUpdate = bestBelt !== existing.currentBelt;
+
+          if (needsRollUpdate || needsBeltUpdate) {
+            await updateDoc(doc(db, 'exam_students', docId), {
+              ...(rollId ? { studentId: rollId } : {}),
+              currentBelt: bestBelt,
+              updatedAt: now
+            });
+            updatedCount++;
+          }
+        } else {
+          await setDoc(doc(db, 'exam_students', docId), {
+            ...(rollId ? { studentId: rollId } : {}),
+            phoneKey,
+            studentName: cleanName,
+            parentName: (adm.parentName || '').trim().slice(0, 120),
+            parentPhone: (adm.phone || adm.whatsApp || '').trim().slice(0, 24),
+            branch: (adm.branch || DOJO_BRANCHES[0].name).trim().slice(0, 120),
+            ...(adm.schoolName ? { schoolName: adm.schoolName.trim().slice(0, 160) } : {}),
+            currentBelt: admBelt,
+            totalExams: 0,
+            createdAt: now,
+            updatedAt: now
+          });
+          importedCount++;
+        }
+      }
+
+      await fetchStudentRecords();
+      flashStatus(
+        `Club Admissions synced: ${importedCount} added, ${updatedCount} updated (never downgraded higher belts).`
+      );
+    } catch (err) {
+      console.error('Import club admissions error:', err);
+      flashError('Could not sync Club Admissions right now.');
+    } finally {
+      setImportingAdmissions(false);
     }
   };
 
@@ -610,6 +735,7 @@ export default function AdminExamDeskTab() {
     return studentRecords.filter(
       (s) =>
         s.studentName.toLowerCase().includes(q) ||
+        (s.studentId || '').toLowerCase().includes(q) ||
         s.phoneKey.includes(q) ||
         (s.parentPhone || '').toLowerCase().includes(q) ||
         (s.schoolName || '').toLowerCase().includes(q) ||
@@ -627,7 +753,9 @@ export default function AdminExamDeskTab() {
 
   const filteredCandidates = useMemo(() => {
     const raw = searchTerm.trim();
-    const { examId: normalizedQueryId } = raw ? normalizeExamBadgeQuery(raw) : { examId: null };
+    const { examId: normalizedQueryId, legacyExamId: legacyQueryId } = raw
+      ? normalizeExamBadgeQuery(raw)
+      : { examId: null, legacyExamId: null };
     const qLower = raw.toLowerCase();
 
     return candidates.filter((c) => {
@@ -639,8 +767,10 @@ export default function AdminExamDeskTab() {
 
       if (!raw) return true;
       if (normalizedQueryId && c.examId.toUpperCase() === normalizedQueryId) return true;
+      if (legacyQueryId && c.examId.toUpperCase() === legacyQueryId) return true;
       return (
         c.examId.toLowerCase().includes(qLower) ||
+        (c.studentId || '').toLowerCase().includes(qLower) ||
         String(c.badgeNumber).includes(qLower) ||
         c.studentName.toLowerCase().includes(qLower) ||
         (c.parentName || '').toLowerCase().includes(qLower) ||
@@ -668,13 +798,13 @@ export default function AdminExamDeskTab() {
         <div className="space-y-1">
           <div className="flex items-center gap-2 text-xs font-mono uppercase tracking-widest text-amber-400">
             <ClipboardCheck className="w-4 h-4" />
-            <span>Standalone Belt Exam Desk (Temporary Badge Flow)</span>
+            <span>Unified Belt Exam Desk (Existing &amp; New Students)</span>
           </div>
           <h2 className="font-title text-xl sm:text-2xl font-black text-white uppercase">
-            Exam Events &amp; Badge Grading (<span className="font-mono text-amber-400">EX-001</span>)
+            Exam Events &amp; Badge Grading (<span className="font-mono text-amber-400">LKCP-EX-001</span>)
           </h2>
           <p className="text-xs text-zinc-400 max-w-2xl">
-            Isolated from club admissions. Create next month&apos;s exam event, track badge numbers written on students&apos; hands or chest tags, grade A+ to F, and publish pass-only PDF certificates.
+            Manage upcoming belt exams, Official LKCP-EX-001 Admit Cards, fast 1-tap mat grading, 5-check result publishing, and permanent belt promotion sync across Club Admissions and Exam Records.
           </p>
         </div>
 
@@ -751,14 +881,25 @@ export default function AdminExamDeskTab() {
                   When a parent types this mobile number in #belt-exam, their saved current belt auto-fills and suggests the next belt automatically.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={fetchStudentRecords}
-                className="px-3 py-2 rounded-xl bg-black border border-zinc-800 hover:border-zinc-700 text-xs text-zinc-300 inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${studentRecordsLoading ? 'animate-spin' : ''}`} />
-                <span>Refresh Records</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={importingAdmissions}
+                  onClick={handleImportAdmissionsToExamRecords}
+                  className="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-xs font-heading font-bold uppercase text-amber-300 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${importingAdmissions ? 'animate-spin' : ''}`} />
+                  <span>{importingAdmissions ? 'Syncing Admissions...' : 'Sync Club Admissions'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={fetchStudentRecords}
+                  className="px-3 py-2 rounded-xl bg-black border border-zinc-800 hover:border-zinc-700 text-xs text-zinc-300 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${studentRecordsLoading ? 'animate-spin' : ''}`} />
+                  <span>Refresh Records</span>
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
@@ -875,6 +1016,11 @@ export default function AdminExamDeskTab() {
                           <h4 className="font-heading font-black text-sm text-white uppercase">
                             {stu.studentName}
                           </h4>
+                          {stu.studentId && (
+                            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                              {stu.studentId}
+                            </span>
+                          )}
                           <span className="text-[11px] font-mono text-zinc-400">
                             {stu.parentPhone}
                           </span>
@@ -1029,7 +1175,7 @@ export default function AdminExamDeskTab() {
           <Calendar className="w-8 h-8 text-zinc-500 mx-auto" />
           <p className="text-sm font-bold text-white">No standalone exam event created yet.</p>
           <p className="text-xs text-zinc-400 max-w-md mx-auto">
-            Click &ldquo;New Exam Event&rdquo; above to create next month&apos;s grading exam. Once enabled, parents can register and receive EX-001 badge IDs right away.
+            Click &ldquo;New Exam Event&rdquo; above to create next month&apos;s grading exam. Once enabled, parents can register and receive LKCP-EX-001 Admit Cards right away.
           </p>
         </div>
       ) : (
@@ -1190,7 +1336,7 @@ export default function AdminExamDeskTab() {
                   type="text"
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder="Search Badge # (e.g. 15 or EX-015), Name, School..."
+                  placeholder="Search LKCP-EX-001, Roll ID, Name, School..."
                   className="w-full bg-black border border-zinc-800 focus:border-amber-500 rounded-xl pl-10 pr-4 py-2.5 text-xs text-white placeholder:text-zinc-600 focus:outline-none"
                 />
               </div>
@@ -1279,7 +1425,7 @@ export default function AdminExamDeskTab() {
               <Users className="w-7 h-7 text-zinc-600 mx-auto" />
               <p className="text-sm font-semibold text-zinc-300">No exam candidates match this view.</p>
               <p className="text-xs text-zinc-500">
-                Share the #belt-exam page with students so their EX-001 badge registrations appear here automatically.
+                Share the #belt-exam page with students so their LKCP-EX-001 registrations appear here automatically.
               </p>
             </div>
           ) : (
@@ -1321,6 +1467,18 @@ export default function AdminExamDeskTab() {
                             <h4 className="font-heading font-black text-base text-white uppercase truncate">
                               {cand.studentName}
                             </h4>
+                            {cand.studentId ? (
+                              <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                                Club ID: {cand.studentId}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-900 text-zinc-400 border border-zinc-700">
+                                New Student
+                              </span>
+                            )}
+                            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-900 text-zinc-400 border border-zinc-800">
+                              Checks: {Math.min(MAX_EXAM_RESULT_CHECKS, cand.resultViewedCount || (cand.resultViewLocked ? MAX_EXAM_RESULT_CHECKS : 0))}/{MAX_EXAM_RESULT_CHECKS}
+                            </span>
                             {cand.status === 'passed' && (
                               <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                                 Passed · {cand.grade}
@@ -1508,22 +1666,22 @@ export default function AdminExamDeskTab() {
                       </div>
 
                       <div className="xl:col-span-2 flex flex-wrap items-center justify-end gap-1.5">
-                        {cand.resultViewLocked && (
+                        {(cand.resultViewLocked || (cand.resultViewedCount || 0) >= MAX_EXAM_RESULT_CHECKS) && (
                           <button
                             type="button"
                             disabled={isSaving}
                             onClick={() =>
                               updateCandidateRecord(
                                 cand,
-                                { resultViewLocked: false },
-                                `Re-opened 1-time result check for ${cand.examId}.`
+                                { resultViewLocked: false, resultViewedCount: 0 },
+                                `Reset 5-check result counter for ${cand.examId}.`
                               )
                             }
                             className="px-2.5 py-1.5 rounded-lg text-[11px] font-heading font-black uppercase border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 inline-flex items-center gap-1 cursor-pointer"
-                            title="Parent already checked result once — click to allow 1 more view"
+                            title="Parent reached the 5-check limit — click to reset checks to 0/5"
                           >
                             <RotateCcw className="w-3 h-3" />
-                            <span>Re-open View</span>
+                            <span>Reset 5 Checks</span>
                           </button>
                         )}
                         <button
