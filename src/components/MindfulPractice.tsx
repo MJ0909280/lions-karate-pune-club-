@@ -407,14 +407,14 @@ export default function MindfulPractice() {
   )}`;
 
   return (
-    <div id="practice" className="space-y-8">
+    <div id="practice" className="space-y-6 scroll-mt-24">
       {/* Header Row */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-zinc-800/80 pb-4">
         <div>
-          <span className="font-mono text-xs uppercase tracking-[0.2em] text-amber-500 font-bold block mb-1.5">
-            Daily Home Discipline · 5 Minutes · Zero Login
+          <span className="font-mono text-[10px] uppercase tracking-[0.25em] text-amber-500 font-bold block">
+            DAILY HOME DISCIPLINE • 5 MINUTES • ZERO LOGIN
           </span>
-          <h2 className="font-heading text-2xl sm:text-3xl font-black uppercase tracking-wider text-white">
+          <h2 className="font-heading text-2xl sm:text-3xl font-black uppercase tracking-wider text-white mt-1">
             Mindful Home Practice
           </h2>
           <p className="text-zinc-400 text-xs sm:text-sm mt-1 max-w-2xl">
@@ -422,9 +422,9 @@ export default function MindfulPractice() {
           </p>
         </div>
 
-        <div className="flex items-center gap-3 self-start md:self-auto">
-          <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-900/80 border border-zinc-800 text-xs font-mono text-zinc-200 tabular-nums">
-            <Flame className="w-4 h-4 text-amber-500 shrink-0" />
+        <div className="flex items-center gap-2.5 self-start md:self-auto">
+          <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-950 border border-zinc-800 text-xs font-mono text-zinc-200 tabular-nums">
+            <Flame className="w-4 h-4 text-amber-400 shrink-0" />
             <span>
               {streakData.streak} Day{streakData.streak === 1 ? '' : 's'} Streak
             </span>
@@ -438,7 +438,7 @@ export default function MindfulPractice() {
             type="button"
             onClick={handleToggleSound}
             aria-label={soundEnabled ? 'Mute dojo bell' : 'Unmute dojo bell'}
-            className="min-h-[44px] px-3.5 inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 border border-zinc-800 text-zinc-200 hover:text-white hover:border-zinc-700 transition-colors cursor-pointer text-xs font-mono"
+            className="min-h-[42px] px-3.5 inline-flex items-center justify-center gap-2 rounded-xl bg-slate-950 border border-zinc-800 text-zinc-200 hover:border-amber-500/50 transition-colors cursor-pointer text-xs font-mono"
           >
             {soundEnabled ? (
               <>
@@ -456,7 +456,7 @@ export default function MindfulPractice() {
       </div>
 
       {/* 3-Step Interactive Phase Selector */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-slate-950 border border-zinc-800 p-2 rounded-2xl">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-slate-950 border border-zinc-800 p-1.5 rounded-2xl">
         {PRACTICE_PHASES.map((phase, idx) => {
           const isCurrent = !isCompleted && idx === phaseIndex;
           const isDone = isCompleted || idx < phaseIndex;
@@ -465,19 +465,19 @@ export default function MindfulPractice() {
               key={phase.id}
               type="button"
               onClick={() => handleSelectPhase(idx)}
-              className={`min-h-[48px] px-4 py-3 rounded-xl text-left transition-all cursor-pointer flex items-center justify-between gap-2 ${
+              className={`min-h-[48px] px-4 py-2.5 rounded-xl text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
                 isCurrent
-                  ? 'bg-[#9B1B20] text-white shadow-[0_0_20px_rgba(155,27,32,0.3)]'
+                  ? 'bg-[#9B1B20] text-white shadow-lg'
                   : isDone
-                  ? 'bg-emerald-950/30 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-950/50'
-                  : 'bg-slate-900/50 text-zinc-400 hover:text-white hover:bg-slate-900'
+                  ? 'bg-emerald-950/50 border border-emerald-500/40 text-emerald-300'
+                  : 'bg-slate-900/60 text-zinc-400 hover:text-white hover:bg-slate-900'
               }`}
             >
               <div className="min-w-0">
-                <span className="font-mono text-[10px] uppercase tracking-wider opacity-80 block">
+                <span className="font-mono text-[10px] uppercase tracking-wider opacity-85 block">
                   {phase.stepNumber}. {phase.durationLabel}
                 </span>
-                <span className="font-heading font-bold text-xs sm:text-sm uppercase tracking-wide truncate block">
+                <span className="font-heading font-black text-xs sm:text-sm uppercase tracking-wide truncate block">
                   {phase.title}
                 </span>
               </div>
@@ -490,37 +490,37 @@ export default function MindfulPractice() {
       {/* Main Guided Practice Stage */}
       {isCompleted ? (
         <motion.div
-          initial={{ opacity: 0, scale: 0.97 }}
+          initial={{ opacity: 0, scale: 0.98 }}
           animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: 0.35 }}
-          className="bg-slate-950 border border-emerald-500/40 rounded-3xl p-6 sm:p-10 text-center space-y-6"
+          transition={{ duration: 0.25 }}
+          className="bg-slate-950 border border-emerald-500/40 rounded-2xl p-6 sm:p-10 text-center space-y-6 shadow-2xl"
         >
-          <div className="w-16 h-16 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mx-auto">
+          <div className="w-16 h-16 rounded-full bg-emerald-950/70 border border-emerald-500/40 flex items-center justify-center mx-auto">
             <CheckCircle2 className="w-8 h-8 text-emerald-400" />
           </div>
 
           <div className="space-y-2 max-w-lg mx-auto">
-            <span className="font-mono text-xs uppercase tracking-[0.2em] text-amber-400 font-bold block">
-              Osu! Session Complete · Bow (Rei)
+            <span className="font-mono text-[11px] uppercase tracking-[0.2em] text-amber-400 font-bold block">
+              Osu! Session Complete • Bow (Rei)
             </span>
             <h3 className="font-heading text-2xl sm:text-3xl font-black uppercase text-white">
               Great Focus Today
             </h3>
-            <p className="text-zinc-400 text-sm">
+            <p className="text-zinc-300 text-xs sm:text-sm">
               You completed all 5 minutes of Mokuso breathing, Kihon stance work, and Kata focus. Consistency builds Black Belt character.
             </p>
           </div>
 
-          <div className="flex items-center justify-center gap-6 py-3 border-y border-zinc-900 max-w-md mx-auto text-sm font-mono tabular-nums">
+          <div className="flex items-center justify-center gap-6 py-3 border-y border-zinc-800 max-w-md mx-auto text-sm font-mono tabular-nums">
             <div>
-              <span className="text-zinc-500 text-xs block uppercase">Daily Streak</span>
+              <span className="text-zinc-400 text-xs block uppercase">Daily Streak</span>
               <span className="text-amber-400 font-bold text-lg">
                 {streakData.streak} Day{streakData.streak === 1 ? '' : 's'}
               </span>
             </div>
             <div className="h-8 w-px bg-zinc-800" />
             <div>
-              <span className="text-zinc-500 text-xs block uppercase">Sessions Done</span>
+              <span className="text-zinc-400 text-xs block uppercase">Sessions Done</span>
               <span className="text-white font-bold text-lg">{streakData.totalSessions}</span>
             </div>
           </div>
@@ -530,7 +530,7 @@ export default function MindfulPractice() {
               href={whatsappShareUrl}
               target="_blank"
               rel="noreferrer"
-              className="w-full sm:w-auto min-h-[48px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-bold text-xs uppercase tracking-wider transition-colors"
+              className="w-full sm:w-auto min-h-[46px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-heading font-black text-xs uppercase tracking-wider transition-colors"
             >
               <MessageCircle className="w-4 h-4" />
               <span>Share Completion on WhatsApp</span>
@@ -538,7 +538,7 @@ export default function MindfulPractice() {
             <button
               type="button"
               onClick={handleReset}
-              className="w-full sm:w-auto min-h-[48px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-slate-900 border border-zinc-700 hover:border-zinc-500 text-zinc-200 font-heading font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer"
+              className="w-full sm:w-auto min-h-[46px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-slate-900 border border-zinc-700 hover:border-amber-500/60 text-zinc-200 font-heading font-black text-xs uppercase tracking-wider transition-colors cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" />
               <span>Practice Again</span>
@@ -549,14 +549,14 @@ export default function MindfulPractice() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
           {/* Left: Visual Posture Reference Photo + Live Animated Cues */}
           <div className="lg:col-span-7 bg-slate-950 border border-zinc-800 rounded-2xl overflow-hidden flex flex-col">
-            <div className="relative aspect-[4/3] w-full bg-zinc-950 overflow-hidden">
+            <div className="relative aspect-[4/3] w-full bg-black overflow-hidden">
               <AnimatePresence mode="wait">
                 <motion.div
                   key={currentPhase.id}
-                  initial={{ opacity: 0, scale: 1.03 }}
+                  initial={{ opacity: 0, scale: 1.02 }}
                   animate={{ opacity: 1, scale: 1 }}
                   exit={{ opacity: 0 }}
-                  transition={{ duration: 0.35 }}
+                  transition={{ duration: 0.25 }}
                   className="w-full h-full"
                 >
                   {!imgErrorMap[currentPhase.id] ? (
@@ -573,8 +573,8 @@ export default function MindfulPractice() {
                       className="w-full h-full object-cover"
                     />
                   ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 to-zinc-950 p-6 text-center">
-                      <ShieldCheck className="w-10 h-10 text-amber-500 mb-3" />
+                    <div className="w-full h-full flex flex-col items-center justify-center bg-slate-950 p-6 text-center">
+                      <ShieldCheck className="w-10 h-10 text-amber-400 mb-3" />
                       <span className="font-heading font-bold uppercase text-white text-sm">
                         {currentPhase.postureTitle}
                       </span>
@@ -584,10 +584,10 @@ export default function MindfulPractice() {
                 </motion.div>
               </AnimatePresence>
 
-              <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/25 to-transparent pointer-events-none" />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent pointer-events-none" />
 
               <div className="absolute bottom-0 left-0 right-0 p-5 sm:p-6">
-                <span className="font-mono text-[11px] uppercase tracking-widest text-amber-400 font-bold block">
+                <span className="font-mono text-[11px] uppercase tracking-wider text-amber-400 font-semibold block">
                   {currentPhase.japaneseTitle}
                 </span>
                 <h3 className="font-heading text-xl sm:text-2xl font-black uppercase text-white mt-0.5">
@@ -596,13 +596,12 @@ export default function MindfulPractice() {
               </div>
             </div>
 
-            {/* Live Synced Posture Instructions */}
-            <div className="p-5 sm:p-6 space-y-3 border-t border-zinc-900 bg-slate-950">
-              <div className="flex items-center justify-between text-[11px] font-mono uppercase tracking-wider text-zinc-400">
+            <div className="p-5 sm:p-6 space-y-3 border-t border-zinc-800 bg-slate-950">
+              <div className="flex items-center justify-between text-xs font-mono uppercase tracking-wider text-zinc-400">
                 <span>Posture Instructions</span>
                 {isRunning && (
-                  <span className="text-amber-400 tabular-nums">
-                    Active Step · 0{activeCueIndex + 1} / 03
+                  <span className="text-amber-400 font-semibold tabular-nums">
+                    Active Step • 0{activeCueIndex + 1} / 03
                   </span>
                 )}
               </div>
@@ -616,14 +615,13 @@ export default function MindfulPractice() {
                     <motion.li
                       key={`${currentPhase.id}-cue-${idx}`}
                       animate={{
-                        opacity: isActiveCue ? 1 : isPassedCue ? 0.55 : 0.7,
-                        scale: isActiveCue ? 1 : 0.99
+                        opacity: isActiveCue ? 1 : isPassedCue ? 0.65 : 0.85
                       }}
-                      transition={{ duration: 0.25 }}
+                      transition={{ duration: 0.2 }}
                       className={`rounded-xl px-3.5 py-2.5 border transition-colors flex items-start gap-3 text-xs sm:text-sm ${
                         isActiveCue
-                          ? 'bg-amber-500/10 border-amber-500/40 text-white'
-                          : 'bg-transparent border-zinc-900 text-zinc-400'
+                          ? 'bg-[#9B1B20]/15 border-red-500/50 text-white'
+                          : 'bg-slate-900/60 border-zinc-800 text-zinc-300'
                       }`}
                     >
                       <span
@@ -640,7 +638,6 @@ export default function MindfulPractice() {
                       <div className="flex-grow space-y-1">
                         <span>{cue}</span>
 
-                        {/* Live 4-Second Breath Countdown inside Cue 02 during Mokuso */}
                         {currentPhase.id === 'mokuso' && idx === 1 && isRunning && isActiveCue && (
                           <div className="flex items-center gap-2 pt-1 font-mono text-xs text-amber-400 tabular-nums">
                             <span className="font-bold">{breathLabel}</span>
@@ -658,51 +655,48 @@ export default function MindfulPractice() {
             </div>
           </div>
 
-          {/* Right: Animated Breathing Halo + Circular Countdown & Touch Controls */}
+          {/* Right: Circular Countdown & Touch Controls */}
           <div className="lg:col-span-5 bg-slate-950 border border-zinc-800 rounded-2xl p-6 sm:p-8 flex flex-col justify-between space-y-6">
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs font-mono text-zinc-400">
                 <span>Step {currentPhase.stepNumber} of 03</span>
-                <span className="tabular-nums">{overallProgressPct}% Complete</span>
+                <span className="tabular-nums text-amber-400">{overallProgressPct}% Complete</span>
               </div>
-              <div className="w-full h-2 rounded-full bg-zinc-900 overflow-hidden">
+              <div className="w-full h-2 rounded-full bg-zinc-800 overflow-hidden">
                 <div
-                  className="h-full bg-gradient-to-r from-[#9B1B20] to-amber-500 transition-all duration-500"
+                  className="h-full bg-[#9B1B20] transition-all duration-300"
                   style={{ width: `${overallProgressPct}%` }}
                 />
               </div>
             </div>
 
-            {/* Animated Circular Countdown + Breathing Pulse */}
-            <div className="py-4 flex flex-col items-center justify-center border-y border-zinc-900 space-y-4">
+            <div className="py-4 flex flex-col items-center justify-center border-y border-zinc-800 space-y-4">
               <div className="relative w-48 h-48 flex items-center justify-center">
-                {/* Expanding / Steady Hold / Contracting Breathing Halo during Mokuso */}
                 <motion.div
                   animate={
                     currentPhase.id === 'mokuso' && isRunning
                       ? {
-                          scale: breathStage === 'exhale' ? 0.92 : 1.14,
+                          scale: breathStage === 'exhale' ? 0.92 : 1.12,
                           opacity:
                             breathStage === 'inhale'
-                              ? 0.36
+                              ? 0.35
                               : breathStage === 'hold'
-                              ? 0.28
+                              ? 0.25
                               : 0.14
                         }
-                      : { scale: 1, opacity: 0.12 }
+                      : { scale: 1, opacity: 0.1 }
                   }
                   transition={{ duration: 3.8, ease: 'easeInOut' }}
                   className="absolute inset-4 rounded-full bg-amber-500/20 blur-md pointer-events-none"
                 />
 
-                {/* SVG Progress Ring */}
                 <svg className="w-48 h-48 -rotate-90" viewBox="0 0 180 180" aria-hidden="true">
                   <circle
                     cx="90"
                     cy="90"
                     r={ringRadius}
                     fill="none"
-                    stroke="rgba(39, 39, 42, 0.9)"
+                    stroke="#1e293b"
                     strokeWidth="7"
                   />
                   <circle
@@ -719,7 +713,6 @@ export default function MindfulPractice() {
                   />
                 </svg>
 
-                {/* Center Clock */}
                 <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
                   <span className="font-mono text-4xl sm:text-5xl font-black tracking-tight text-white tabular-nums">
                     {formatClock(secondsLeft)}
@@ -737,19 +730,18 @@ export default function MindfulPractice() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -4 }}
                   transition={{ duration: 0.2 }}
-                  className="font-mono text-xs uppercase tracking-[0.18em] text-amber-400 font-bold tabular-nums text-center"
+                  className="font-mono text-xs uppercase tracking-wider text-amber-400 font-bold tabular-nums text-center"
                 >
                   {breathStatusText}
                 </motion.span>
               </AnimatePresence>
             </div>
 
-            {/* Touch-Friendly Controls */}
             <div className="space-y-3">
               <button
                 type="button"
                 onClick={handleTogglePlay}
-                className="w-full min-h-[52px] inline-flex items-center justify-center gap-2.5 px-6 py-3.5 rounded-xl bg-[#9B1B20] hover:bg-red-600 text-white font-heading font-black text-sm uppercase tracking-wider shadow-[0_0_24px_rgba(155,27,32,0.35)] transition-all cursor-pointer"
+                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2.5 px-6 py-3 rounded-xl bg-[#9B1B20] hover:bg-red-700 text-white font-heading font-black text-xs sm:text-sm uppercase tracking-wider transition-colors cursor-pointer"
               >
                 {isRunning ? (
                   <>
@@ -772,7 +764,7 @@ export default function MindfulPractice() {
                 <button
                   type="button"
                   onClick={handleAdvancePhase}
-                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 border border-zinc-800 hover:border-zinc-600 text-zinc-200 font-heading font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer"
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 border border-zinc-800 hover:border-amber-500/50 text-zinc-200 font-heading font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer"
                 >
                   <SkipForward className="w-4 h-4 text-amber-400" />
                   <span>{phaseIndex < PRACTICE_PHASES.length - 1 ? 'Next Step' : 'Finish'}</span>
@@ -781,7 +773,7 @@ export default function MindfulPractice() {
                 <button
                   type="button"
                   onClick={handleReset}
-                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 border border-zinc-800 hover:border-zinc-600 text-zinc-300 font-heading font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer"
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 border border-zinc-800 hover:border-zinc-600 text-zinc-400 hover:text-white font-heading font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer"
                 >
                   <RotateCcw className="w-4 h-4" />
                   <span>Reset</span>

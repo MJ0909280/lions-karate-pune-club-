@@ -46,30 +46,28 @@ export default function KataShowcase({ onOpenPractice }: KataShowcaseProps) {
     };
   }, []);
 
-
   return (
-    <div id="kata" className="space-y-8">
-      <div>
-        <span className="font-mono text-[10px] uppercase tracking-[0.25em] text-amber-500 font-bold block mb-1.5">
-          🥋 OFFICIAL SHOTOKAN SYLLABUS
+    <div id="kata" className="space-y-6 scroll-mt-24">
+      <div className="border-b border-zinc-800/80 pb-4 space-y-1">
+        <span className="font-mono text-[10px] uppercase tracking-[0.25em] text-amber-500 font-bold block">
+          OFFICIAL SHOTOKAN SYLLABUS
         </span>
-        <h2 className="font-heading text-2xl sm:text-3xl font-black uppercase tracking-wider text-white">
+        <h3 className="font-heading text-2xl sm:text-3xl font-black uppercase tracking-wider text-white">
           Kata Showcase &amp; Belt Forms
-        </h2>
-        <p className="text-zinc-400 text-xs sm:text-sm mt-1">
+        </h3>
+        <p className="text-zinc-400 text-xs sm:text-sm">
           Watch authentic individual and synchronized team Kata demonstrations practiced at our Pune dojos.
         </p>
       </div>
 
-      {/* Video Demos */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <div className="bg-slate-950 border border-zinc-800 rounded-2xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-zinc-900 flex items-center justify-between">
-            <span className="font-heading font-black text-xs uppercase tracking-wider text-white flex items-center gap-2">
-              <Play className="w-3.5 h-3.5 text-red-500" />
+        <div className="bg-slate-950 border border-zinc-800 rounded-2xl overflow-hidden shadow-xl">
+          <div className="px-4 py-3 border-b border-zinc-800 flex items-center justify-between bg-slate-900/60">
+            <span className="font-heading font-bold text-xs sm:text-sm uppercase tracking-wider text-white flex items-center gap-2">
+              <Play className="w-4 h-4 text-red-500" />
               <span>Individual Kata Demonstration</span>
             </span>
-            <span className="font-mono text-[10px] text-amber-500">SOLO FORM</span>
+            <span className="font-mono text-[10px] uppercase tracking-wider text-amber-400">Solo Form</span>
           </div>
           <div className="aspect-video bg-black">
             <video
@@ -82,13 +80,13 @@ export default function KataShowcase({ onOpenPractice }: KataShowcaseProps) {
           </div>
         </div>
 
-        <div className="bg-slate-950 border border-zinc-800 rounded-2xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-zinc-900 flex items-center justify-between">
-            <span className="font-heading font-black text-xs uppercase tracking-wider text-white flex items-center gap-2">
-              <Play className="w-3.5 h-3.5 text-amber-500" />
+        <div className="bg-slate-950 border border-zinc-800 rounded-2xl overflow-hidden shadow-xl">
+          <div className="px-4 py-3 border-b border-zinc-800 flex items-center justify-between bg-slate-900/60">
+            <span className="font-heading font-bold text-xs sm:text-sm uppercase tracking-wider text-white flex items-center gap-2">
+              <Play className="w-4 h-4 text-red-500" />
               <span>Synchronized Team Kata</span>
             </span>
-            <span className="font-mono text-[10px] text-red-400">GROUP KATA</span>
+            <span className="font-mono text-[10px] uppercase tracking-wider text-amber-400">Group Kata</span>
           </div>
           <div className="aspect-video bg-black">
             <video
@@ -103,23 +101,23 @@ export default function KataShowcase({ onOpenPractice }: KataShowcaseProps) {
       </div>
 
       {onOpenPractice && (
-        <div className="bg-slate-950 border border-zinc-800 rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="bg-gradient-to-r from-slate-950 via-[#1a0b0d] to-slate-950 border border-zinc-800 rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
-            <span className="font-mono text-xs uppercase tracking-widest text-amber-500 font-bold flex items-center gap-1.5">
-              <Flame className="w-3.5 h-3.5" />
-              <span>Daily Home Routine · 5 Minutes</span>
+            <span className="font-mono text-[10px] uppercase tracking-[0.25em] text-amber-500 font-bold inline-flex items-center gap-1.5">
+              <Flame className="w-3.5 h-3.5 text-red-500" />
+              <span>DAILY HOME ROUTINE • 5 MINUTES</span>
             </span>
-            <h3 className="font-heading text-lg font-black uppercase text-white">
+            <h4 className="font-heading text-lg sm:text-xl font-black uppercase text-white tracking-wide">
               Ready to Practice at Home?
-            </h3>
-            <p className="text-xs text-zinc-400">
+            </h4>
+            <p className="text-xs sm:text-sm text-zinc-400">
               Follow the 3 guided posture photos (Mokuso Breathing, Stances &amp; Kata) with our calm dojo bell timer.
             </p>
           </div>
           <button
             type="button"
             onClick={onOpenPractice}
-            className="min-h-[48px] shrink-0 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#9B1B20] hover:bg-red-600 text-white font-heading font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer"
+            className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-yellow-500 hover:bg-yellow-400 text-slate-950 font-heading font-black text-xs uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <span>Start 5-Min Practice</span>
             <ArrowRight className="w-4 h-4" />

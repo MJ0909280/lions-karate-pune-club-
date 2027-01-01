@@ -133,18 +133,18 @@ export default function Gallery() {
   };
 
   return (
-    <div id="gallery" className="space-y-8">
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-        <div>
-          <span className="font-mono text-[10px] uppercase tracking-[0.25em] text-amber-500 font-bold block mb-1.5">
-            📸 DOJO ACTION &amp; PRESS
+    <div id="gallery" className="space-y-6 scroll-mt-24">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-zinc-800/80 pb-4">
+        <div className="space-y-1">
+          <span className="font-mono text-[10px] uppercase tracking-[0.25em] text-amber-500 font-bold block">
+            DOJO ACTION &amp; PRESS COVERAGE
           </span>
           <h2 className="font-heading text-2xl sm:text-3xl font-black uppercase tracking-wider text-white">
             Gallery, Tournaments &amp; News
           </h2>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-1.5 self-start md:self-auto">
           {(['all', 'dojo', 'tournaments', 'grading', 'news'] as const).map((cat) => (
             <button
               key={cat}
@@ -153,10 +153,10 @@ export default function Gallery() {
                 setFilter(cat);
                 setSelectedIndex(null);
               }}
-              className={`px-3 py-1.5 rounded text-[10px] font-heading font-black uppercase tracking-wider border cursor-pointer transition-all ${
+              className={`min-h-[38px] px-3.5 py-1.5 rounded-xl border text-xs font-heading font-bold uppercase tracking-wider cursor-pointer transition-colors ${
                 filter === cat
                   ? 'bg-yellow-500 text-slate-950 border-yellow-500'
-                  : 'bg-slate-950 text-zinc-400 border-zinc-800 hover:text-white'
+                  : 'bg-slate-950 text-zinc-400 border-zinc-800 hover:text-white hover:border-zinc-700'
               }`}
             >
               {cat}
@@ -180,7 +180,7 @@ export default function Gallery() {
                 loop
                 playsInline
                 preload="metadata"
-                className="w-full h-full object-cover opacity-80 group-hover:opacity-100 transition-opacity"
+                className="w-full h-full object-cover opacity-85 group-hover:opacity-100 transition-opacity"
               />
             ) : (
               <img
@@ -191,24 +191,24 @@ export default function Gallery() {
                 className={`w-full h-full object-cover transition-transform duration-300 group-hover:scale-105 ${item.objectPosition || 'object-center'}`}
               />
             )}
-            <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent" />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
 
             {item.type === 'video' && (
-              <span className="absolute top-3 right-3 w-8 h-8 rounded-full bg-red-600/90 text-white flex items-center justify-center">
+              <span className="absolute top-3 right-3 w-8 h-8 rounded-full bg-[#9B1B20] text-white flex items-center justify-center shadow">
                 <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
               </span>
             )}
             {item.category === 'news' && (
-              <span className="absolute top-3 right-3 w-8 h-8 rounded-full bg-amber-500/90 text-slate-950 flex items-center justify-center">
+              <span className="absolute top-3 right-3 w-8 h-8 rounded-full bg-amber-500 text-slate-950 flex items-center justify-center shadow">
                 <Newspaper className="w-3.5 h-3.5" />
               </span>
             )}
 
             <div className="absolute inset-x-0 bottom-0 p-4">
-              <span className="font-mono text-[9px] uppercase tracking-widest text-amber-400 block">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-amber-400 block">
                 {item.category}
               </span>
-              <h3 className="font-heading font-bold text-sm text-white uppercase mt-0.5 truncate">
+              <h3 className="font-heading font-black text-base text-white uppercase mt-0.5 truncate">
                 {item.title}
               </h3>
             </div>
@@ -218,14 +218,14 @@ export default function Gallery() {
 
       {selectedItem && selectedIndex !== null && (
         <div
-          className="fixed inset-0 z-50 bg-black/95 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-4"
           onClick={() => setSelectedIndex(null)}
         >
           <button
             type="button"
             onClick={() => setSelectedIndex(null)}
             aria-label="Close lightbox"
-            className="fixed top-4 right-4 z-50 p-2.5 rounded-full bg-slate-900 border border-zinc-700 text-white cursor-pointer"
+            className="fixed top-4 right-4 z-50 p-2.5 rounded-full bg-slate-950 border border-zinc-700 text-white cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -236,7 +236,7 @@ export default function Gallery() {
                 type="button"
                 onClick={handlePrev}
                 aria-label="Previous"
-                className="fixed left-4 top-1/2 -translate-y-1/2 z-50 p-2.5 rounded-full bg-slate-900 border border-zinc-700 text-white cursor-pointer hidden sm:flex"
+                className="fixed left-4 top-1/2 -translate-y-1/2 z-50 p-2.5 rounded-full bg-slate-950 border border-zinc-700 text-white cursor-pointer hidden sm:flex"
               >
                 <ChevronLeft className="w-5 h-5" />
               </button>
@@ -244,7 +244,7 @@ export default function Gallery() {
                 type="button"
                 onClick={handleNext}
                 aria-label="Next"
-                className="fixed right-4 top-1/2 -translate-y-1/2 z-50 p-2.5 rounded-full bg-slate-900 border border-zinc-700 text-white cursor-pointer hidden sm:flex"
+                className="fixed right-4 top-1/2 -translate-y-1/2 z-50 p-2.5 rounded-full bg-slate-950 border border-zinc-700 text-white cursor-pointer hidden sm:flex"
               >
                 <ChevronRight className="w-5 h-5" />
               </button>
@@ -274,18 +274,18 @@ export default function Gallery() {
               )}
             </div>
             <div className="text-center space-y-1">
-              <h3 className="font-heading font-black text-lg text-white uppercase">
+              <h3 className="font-heading font-black text-xl text-white uppercase">
                 {selectedItem.title}
               </h3>
               {selectedItem.description && (
-                <p className="text-xs text-zinc-400">{selectedItem.description}</p>
+                <p className="text-xs text-zinc-300">{selectedItem.description}</p>
               )}
               {selectedItem.category === 'news' && (
                 <a
                   href={selectedItem.src}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 mt-2 px-4 py-2 text-xs font-heading font-bold uppercase bg-yellow-500 text-slate-950 rounded"
+                  className="inline-flex items-center gap-1.5 mt-2 px-4 py-2 text-xs font-heading font-bold uppercase bg-[#9B1B20] text-white rounded-lg"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   <span>Open High-Res Clipping</span>

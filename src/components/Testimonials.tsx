@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { collection, getDocs, query, where } from 'firebase/firestore';
-import { Star, Quote, Play, MapPin } from 'lucide-react';
+import { Star, Quote, MapPin } from 'lucide-react';
 import { db } from '../firebase';
 import {
   DEFAULT_PARENT_REVIEWS,
@@ -104,21 +104,21 @@ export default function Testimonials() {
   }, []);
 
   return (
-    <div id="testimonials" className="space-y-8 scroll-mt-24">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+    <div id="testimonials" className="space-y-6 scroll-mt-24">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-zinc-800/80 pb-4">
         <div>
-          <span className="font-mono text-[10px] uppercase tracking-[0.25em] text-amber-500 font-bold block mb-1.5">
+          <span className="font-mono text-[10px] uppercase tracking-[0.25em] text-amber-500 font-bold block">
             PUNE PARENT FEEDBACK
           </span>
-          <h2 className="font-heading text-2xl sm:text-3xl font-black uppercase tracking-wider text-white">
+          <h2 className="font-heading text-2xl sm:text-3xl font-black uppercase tracking-wider text-white mt-1">
             Trusted by Pune Families
           </h2>
           <p className="text-zinc-400 text-xs sm:text-sm mt-1">
-            Verified reviews and video reflections from parents across Narhe, Dhayari, Ambegaon Pathar &amp; Jambulwadi.
+            Verified reviews and reflections from parents across Narhe, Dhayari, Ambegaon Pathar &amp; Jambulwadi.
           </p>
         </div>
-        <span className="font-mono text-xs text-amber-400 tabular-nums shrink-0">
-          5.0 / 5 Parent Rating ({reviews.length} Reviews)
+        <span className="font-mono text-xs font-bold text-amber-400 tabular-nums shrink-0">
+          5.0 / 5 Rating • {reviews.length} Reviews
         </span>
       </div>
 
@@ -137,37 +137,41 @@ export default function Testimonials() {
                       <Star key={i} className="w-3.5 h-3.5 fill-current" />
                     ))}
                   </div>
-                  <div className="flex items-center gap-2 text-[10px] font-mono text-zinc-400">
-                    <span className="inline-flex items-center gap-1 text-[#C9A96E]">
-                      <MapPin className="w-3 h-3 shrink-0" />
+                  <div className="flex items-center gap-3">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-mono text-zinc-400">
+                      <MapPin className="w-3 h-3 text-red-500 shrink-0" />
                       <span>{t.branchArea}</span>
                     </span>
-                    <Quote className="w-4 h-4 text-zinc-700 shrink-0" />
+                    <Quote className="w-4 h-4 text-zinc-600 shrink-0" />
                   </div>
                 </div>
 
-                <p className="text-xs sm:text-sm text-zinc-200 leading-relaxed italic">
+                <p className="text-xs sm:text-sm text-zinc-200 leading-relaxed">
                   &ldquo;{t.reviewText}&rdquo;
                 </p>
 
-                <div className="pt-2 border-t border-zinc-800/70">
-                  <span className="font-heading font-bold text-xs text-white block">{t.authorName}</span>
-                  <span className="font-mono text-[10px] text-zinc-400">{t.studentContext}</span>
+                <div className="pt-2.5 border-t border-zinc-800/80 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-heading font-black text-sm uppercase text-white">
+                    {t.authorName}
+                  </span>
+                  <span className="font-mono text-[11px] text-amber-400">{t.studentContext}</span>
                 </div>
               </article>
             );
           })}
         </div>
 
-        <div className="lg:col-span-5 bg-slate-950 border border-zinc-800 rounded-2xl overflow-hidden flex flex-col">
-          <div className="px-4 py-3 border-b border-zinc-900 flex items-center justify-between">
-            <span className="font-heading font-black text-xs uppercase tracking-wider text-white flex items-center gap-2">
-              <Play className="w-3.5 h-3.5 text-red-500" />
-              <span>Parent Video Testimonial</span>
+        <div className="lg:col-span-5 bg-slate-950 border border-zinc-800 rounded-2xl overflow-hidden flex flex-col shadow-xl">
+          <div className="px-5 py-3.5 border-b border-zinc-800 flex items-center justify-between bg-slate-900/60">
+            <span className="font-heading font-bold text-xs sm:text-sm uppercase tracking-wider text-white">
+              Parent Video Testimonial
             </span>
-            <span className="font-mono text-[10px] text-amber-500">LIONS KARATE</span>
+            <span className="font-mono text-[10px] uppercase tracking-wider text-amber-400">
+              LKCP Pune
+            </span>
           </div>
-          <div className="flex-grow bg-black flex items-center justify-center">
+
+          <div className="flex-grow bg-black flex items-center justify-center min-h-[260px]">
             <video
               src="https://res.cloudinary.com/dlzdagymx/video/upload/q_auto/f_auto/v1781347453/Check_out_the_full_video_to_see_what_parents_think_of_our_program_At_LIONS_KARATE_CLUB_PUNE_l5vhas.mp4"
               controls

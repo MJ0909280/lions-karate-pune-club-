@@ -10,7 +10,7 @@ export default function Coaches() {
       name: 'Sensei Maruti Jadhav',
       rank: '2nd Dan Black Belt',
       role: 'Co-Founder & Chief Instructor',
-      experience: 'National Medalist • Manaji Nagar Head Coach',
+      experience: 'National Medalist · Manaji Nagar HQ Lead',
       bio: 'Dedicated to building discipline, technical perfection, and competitive confidence through traditional Shotokan Karate and youth self-defense training.',
       image:
         'https://res.cloudinary.com/dlzdagymx/image/upload/q_auto/f_auto/v1775902315/lions-karate-students/kkp6f9ft8ji6ytxqpm6d.jpg'
@@ -19,7 +19,7 @@ export default function Coaches() {
       name: 'Sensei Shivraj Jejure',
       rank: '2nd Dan Black Belt',
       role: 'Founder & Senior Instructor',
-      experience: 'National Medalist • Bhumkar Bridge Lead',
+      experience: 'National Medalist · Bhumkar Bridge Lead',
       bio: 'Passionate about guiding young athletes toward physical vitality, mental composure, and championship-level Kumite & Kata performance.',
       image:
         'https://res.cloudinary.com/dlzdagymx/image/upload/q_auto/f_auto/v1781354493/1000406954.jpg_gak7yh.jpg'
@@ -38,31 +38,28 @@ export default function Coaches() {
   return (
     <section
       id="coaches"
-      className="py-16 sm:py-20 bg-[#0a0909] border-t border-zinc-900 no-print scroll-mt-20"
+      className="py-16 sm:py-20 px-4 sm:px-6 lg:px-8 bg-[#0a0909] border-t border-zinc-900 scroll-mt-20 no-print"
     >
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
-        <div className="space-y-2 max-w-2xl">
-          <div className="flex items-center gap-2.5">
-            <span className="h-px w-6 bg-[#9B1B20]" />
-            <span className="font-mono text-[11px] uppercase tracking-[0.25em] text-[#C9A96E] font-bold">
-              Certified Black Belt Faculty
-            </span>
-          </div>
+      <div className="max-w-7xl mx-auto space-y-10">
+        <div className="border-b border-zinc-800/80 pb-5 space-y-1.5">
+          <span className="font-mono text-[10px] uppercase tracking-[0.25em] text-amber-500 font-bold block">
+            CERTIFIED BLACK BELT FACULTY
+          </span>
           <h2 className="font-heading text-2xl sm:text-4xl font-black uppercase tracking-wider text-white">
             Meet Our Dojo Senseis
           </h2>
-          <p className="text-sm text-zinc-400 leading-relaxed">
+          <p className="text-xs sm:text-sm text-zinc-400 max-w-2xl">
             Experienced National Medalists and certified Shotokan instructors leading every Pune branch.
           </p>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {coaches.map((coach, idx) => (
-            <div
+            <article
               key={coach.name}
-              className="bg-slate-950 border border-zinc-800/90 rounded-2xl overflow-hidden flex flex-col hover:border-[#C9A96E]/45 transition-all"
+              className="bg-slate-950 border border-zinc-800 rounded-2xl overflow-hidden flex flex-col shadow-xl"
             >
-              <div className="h-72 bg-slate-950 relative overflow-hidden">
+              <div className="h-72 bg-slate-900 relative overflow-hidden">
                 {!failedImages[idx] ? (
                   <img
                     src={coach.image}
@@ -73,36 +70,36 @@ export default function Coaches() {
                     className="w-full h-full object-cover object-top"
                   />
                 ) : (
-                  <div className="w-full h-full flex items-center justify-center bg-slate-950 text-zinc-500 text-xs font-mono">
+                  <div className="w-full h-full flex items-center justify-center bg-slate-950 text-zinc-400 text-xs font-mono">
                     {coach.name}
                   </div>
                 )}
-                <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-transparent" />
-                <div className="absolute bottom-3 left-4 right-4 flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 bg-black/80 border border-amber-500/40 text-amber-400 px-2.5 py-0.5 rounded text-[10px] font-mono font-bold uppercase">
-                    <Award className="w-3 h-3" />
+                <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-transparent pointer-events-none" />
+                <div className="absolute bottom-3 left-4 right-4">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-mono font-bold uppercase text-amber-400 tracking-wider">
+                    <Award className="w-3.5 h-3.5 shrink-0" />
                     <span>{coach.rank}</span>
                   </span>
                 </div>
               </div>
 
-              <div className="p-5 flex flex-col flex-grow justify-between space-y-4">
-                <div className="space-y-2">
-                  <span className="text-[10px] font-mono uppercase tracking-wider text-red-400 font-bold block">
+              <div className="p-6 flex flex-col flex-grow justify-between space-y-4">
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-mono uppercase tracking-wider text-red-400 font-semibold">
                     {coach.role}
-                  </span>
-                  <h3 className="font-heading text-lg font-black uppercase text-white">
+                  </p>
+                  <h3 className="font-heading text-xl font-black uppercase text-white tracking-wide">
                     {coach.name}
                   </h3>
-                  <p className="text-xs text-zinc-400 leading-relaxed">{coach.bio}</p>
+                  <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">{coach.bio}</p>
                 </div>
 
-                <div className="pt-3 border-t border-zinc-900 flex items-center gap-2 text-[11px] font-mono text-zinc-300">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <div className="pt-3 border-t border-zinc-800/80 flex items-center gap-2 text-xs font-mono text-zinc-300">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span>{coach.experience}</span>
                 </div>
               </div>
-            </div>
+            </article>
           ))}
         </div>
       </div>

@@ -519,7 +519,7 @@ export default function App() {
               </span>
             </div>
             <p className="text-zinc-400 text-xs leading-relaxed max-w-md">
-              Traditional Shotokan Karate, Self-Defense, and Kickboxing Academy serving Narhe, Manaji Nagar, Dhayari, Ambegaon, Katraj, Bhumkar Bridge &amp; Jambulwadi, Pune.
+              Traditional Shotokan Karate, Self-Defense, and Kickboxing Academy serving Narhe, Manaji Nagar, Dhayari, Ambegaon, Katraj Bypass, Bhumkar Bridge &amp; Jambulwadi, Pune.
             </p>
             <div className="flex items-center gap-3 pt-1">
               <a
